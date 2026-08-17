@@ -1,4 +1,4 @@
-QuantCup limit order book in C++ ================================
+QuantCup limit order book in C++
 
 Matching engine from the [QuantCup][] problem, C++ implementation. Winning original was hand-coded C: intrusive linked lists, globals.
 
