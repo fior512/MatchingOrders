@@ -21,7 +21,7 @@ This fork: walked back STL in the hot path, fixed 3 harness bugs, added multi-co
 
 ## Why the engine got faster
 
-Old: 0.173 cache-misses/order against a 2.2 MB working set that should not miss. Cause: 7 separately heap-allocated vectors, so one FIFO hop touched 3 non-adjacent buffers (`size_`, `trader_`, `next_`) plus vector's own `_M_start` indirection.
+Old: 0.173 cache-misses/order against a 2.2 MB working set that should not miss. the cause was 7 separately heap-allocated vectors, so one FIFO hop touched 3 non-adjacent buffers (`size_`, `trader_`, `next_`) plus vector's own `_M_start` indirection.
 
 Fix: one static arena, fields for the same id adjacent in memory.
 
