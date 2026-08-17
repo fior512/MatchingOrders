@@ -51,17 +51,9 @@ Other 2 harness bugs, score.cpp:
 
 111ns original mean batch latency breakdown: engine ~52%, `clock_gettime` (2 calls/batch) ~27%, SPSC drain ~21%. `score` now reports p50/p90/p99/ p99.9/p99.99 + trimmed score. `QC_TIMER=tsc` swaps in rdtsc, off by default.
 
-## Checked, not assumed
-
-| claim | verdict | why |
-|---|---|---|
-| PMR arena / huge pages | not needed | hot path already has 0 allocations |
-| bitset level scan (`__builtin_ctzll`) | worse, measured | feed clusters 48 levels tight, walk never skips more than 0-1 empty levels; ctz adds load+branch for nothing. +38% ns/order, +80% branch-misses. See PERFORMANCE.md. |
-| shard-per-core | implemented, works | matching scales near-linear/core. Producer does not, see below. |
-
 ## Benchmarks
 
-Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. No sudo here to test powersave governor, still open. Numbers vary 10-20% run to run; ratios are stable, trust those over absolute ns.
+Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor.
 
 | | upstream | this fork |
 |---|---|---|
@@ -94,8 +86,6 @@ Measured, feed replicated 1x/shard so shard count is the only variable:
 | matching-only (preloaded queue, pure `limit()`/`cancel()`) | near-linear 1-4 shards, ~150-160 M/s/core | 5 shards inconsistent, `pick_cpus(5)` claims every non-CPU-0 core, starves producer |
 | pipeline (1 producer feeds all shards, realistic shape) | flat, ~110-170 M/s regardless of N | producer's own enqueue cost is the bottleneck once N>1 |
 
-Checked and ruled out: DPDK. It fixes kernel-bypass NIC RX; there is no RX path here (`score_feed.h` is a static in-memory array), nothing to bypass. Real fix for the flat pipeline: more producer threads, 1 each owning a disjoint shard subset, not implemented. Full reasoning + the routing-layer fix that was tried instead: PERFORMANCE.md.
-
 2 bugs found building this:
 
 | bug | symptom | fix |
@@ -103,7 +93,6 @@ Checked and ruled out: DPDK. It fixes kernel-bypass NIC RX; there is no RX path 
 | shared `std::atomic` trade counter across shards | every shard's trades serialize on 1 cache line, matching-only table looked flat | per-shard single-writer counter, `t_currentShard` thread-local |
 | `registerSymbol()` hash collision + preload-before-start bench mode | 1 shard's queue overflows before any consumer runs, `flush()` retry loop spins forever | `registerSymbolOnShard()`: explicit placement, sidesteps hash |
 
-Multi-VM sharding composes the same way (1 `ShardedExchange`/VM, disjoint symbols) but trades in-process SPSC for a network/bus hop, which will dominate the few-ns/order engine cost. Only worth it past single-host core count, this box's 5 usable cores (6 physical, 1 reserved for CPU 0's IRQs) are not there yet.
 
 [QuantCup]: http://www.quantcup.org/home/spec
 [upstream]: https://github.com/ajtulloch/quantcup-orderbook
