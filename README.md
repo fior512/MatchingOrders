@@ -67,7 +67,7 @@ Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. No sudo here to tes
 |---|---|---|
 | official score `0.5*(mean+sd)` | 80.53 | 44-52 (trimmed 41-46) |
 | mean batch latency, 10 orders, full pipeline | 111 ns | 65-70 ns |
-| engine alone (`bench_engine`) | 5.9 ns/order | 3.3 ns/order (~300M/s) |
+| engine alone (`bench_engine`) | 5.9 ns/o (169.5M/s) | 3.3 ns/order (303M/s) |
 
 Latency percentiles, full pipeline:
 
