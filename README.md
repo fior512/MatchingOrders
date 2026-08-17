@@ -17,7 +17,7 @@ This fork: walked back STL in the hot path, fixed 3 harness bugs, added multi-co
 | idle producer | `sleep_for(100us)` poll | condition variable park |
 | latency sample buffer | faulted in during timed region | pre-touched before timing |
 | multi-core | none | `shard.h`: 1 `OrderBook` per shard, IRQ-pinned |
-| official score | 80.53 | 44-52 |
+| score mean(avg+sd) | 80.53 | 44-52 |
 
 ## Why the engine got faster
 
