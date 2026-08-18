@@ -1,14 +1,16 @@
-QuantCup limit order book in C++
 
-Matching engine from the [QuantCup][] problem, C++ implementation. Winning original was hand-coded C: intrusive linked lists, globals.
+# QuantCup limit order book, C++
 
-Upstream ([ajtulloch/quantcup-orderbook][upstream], `winning-cpp-engine` branch): STL/Boost port, 7 `std::vector` members for order arena + price ladders.
 
-This fork: walked back STL in the hot path, fixed 3 harness bugs, added multi-core sharding. Full numbers: [PERFORMANCE.md](PERFORMANCE.md).
+Matching engine from the [QuantCup][] problem. Winning original: hand-coded C, intrusive linked lists, globals.
 
-## vs upstream
+Upstream ([ajtulloch/quantcup-orderbook][upstream], `winning-cpp-engine` branch) ported to C++/STL/Boost: 7 `std::vector` members for order arena and price ladders. This fork replaces hot-path STL with fixed arrays, fixes 3 harness bugs, adds multi-core sharding with partitioned producers.
 
-| | upstream | this fork |
+Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
+
+## Modules
+
+| module | files | status |
 |---|---|---|
 | order storage | 7 `std::vector` members | fixed static arrays, one arena |
 | price level head/tail | separate fields | interleaved into 1 8-byte struct |
@@ -19,13 +21,13 @@ This fork: walked back STL in the hot path, fixed 3 harness bugs, added multi-co
 | multi-core | none | `shard.h`: 1 `OrderBook` per shard, IRQ-pinned |
 | score mean(avg+sd) | 80.53 | 44-52 |
 
-## Why the engine got faster
+## Build
 
 Old: 0.173 cache-misses/order against a 2.2 MB working set that should not miss. the cause was 7 separately heap-allocated vectors, so one FIFO hop touched 3 non-adjacent buffers (`size_`, `trader_`, `next_`) plus vector's own `_M_start` indirection.
 
-Fix: one static arena, fields for the same id adjacent in memory.
+Wraps `cmake -G Ninja` + `ninja` into `build/`. Targets: `test` (correctness), `score` (official harness), `bench_engine` (engine only), `bench_sharded` (sharding scaling).
 
-Result:
+## Current performance
 
 | metric | before | after | delta |
 |---|---|---|---|
@@ -65,13 +67,13 @@ Latency percentiles, full pipeline:
 
 | pct | batch latency | per-order | throughput |
 |---|---|---|---|
-| p50 | 60-70 ns | 6-7 ns | 143-167 M/s |
-| p90 | 90 ns | 9 ns | 111 M/s |
-| p99 | 110-120 ns | 11-12 ns | 83-91 M/s |
-| p99.9 | 140-150 ns | 14-15 ns | 67-71 M/s |
-| p99.99 | 200-230 ns | 20-23 ns | 43-50 M/s |
-
-Tail = scheduler/cache jitter on a non-isolated core, not matching code. isolcpus/nohz_full/RLIMIT_RTPRIO would tighten it, not done here, see PERFORMANCE.md's "what is left".
+| engine only | M orders/s, bench_engine | 5.9 ns/order (~170 M/s) | 298-348 M/s |
+| full pipeline | official score `0.5*(mean+sd)` | 80.53 | 44-52 (trimmed 41-46) |
+| full pipeline | mean batch latency, 10 orders | 111 ns | 65-70 ns |
+| sharding, matching only | scaling, 1-4 shards | n/a | near-linear, ~150-160 M/s/core |
+| sharding, pipeline | fixed 4-core budget | n/a | 2 shards+2 producers beats 3 shards+1 producer, 1.6-1.9x |
+| sharding, producer ratio | shards/producer and producers/shard sweeps | n/a | 1:1 optimal both directions, either extra shards or extra producers loses throughput |
+| sharding, producer only | ns/order, real feed, round-robin vs per-destination vs submitBatch() | n/a | round-robin 4.61-4.94 ns (202-217 M/s), per-destination 3.05-3.89 ns (257-327 M/s), batched 4.02-4.17 ns (240-249 M/s) |
 
 ## Threading and scaling
 
