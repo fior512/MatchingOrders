@@ -19,7 +19,7 @@ set(SCORE_SRCS order_book.cpp engine.cpp score.cpp)
 # optimizing the matching engine; `score` stays the submission number.
 set(BENCH_SRCS order_book.cpp engine.cpp bench_engine.cpp)
 # Multi-core scaling harness: shard.h's ShardedExchange over N physical
-# cores. order_book.cpp is all this needs from the engine -- shard.h talks
+# cores. order_book.cpp is all this needs from the engine, shard.h talks
 # to OrderBook directly, not through engine.cpp's single global instance.
 set(BENCH_SHARDED_SRCS order_book.cpp bench_sharded.cpp)
 
