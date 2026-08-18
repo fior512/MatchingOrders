@@ -1,6 +1,7 @@
 # Performance notes
 
-Lab notebook. Every experiment, result, rejection. README.md is current-state only.
+
+Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4
 
 ## Methodology
 
@@ -46,7 +47,7 @@ Cycles fall faster than instructions, IPC rises: memory-stall removal, not code 
 
 Hot path: 0 allocations, fixed arrays sized once. Nothing for a PMR arena to remove.
 
-## Bitset level scanning: checked, made things worse
+## Bitset level scanning
 
 `uint64_t occ[1024]`/side, ctz/clz jump-to-next-occupied vs `++p`/`--p`. Diff-hash verified byte-identical, A/B'd 3 runs.
 
@@ -57,9 +58,10 @@ Hot path: 0 allocations, fixed arrays sized once. Nothing for a PMR arena to rem
 | instructions/order | 34.4 | 46.6 | +35% |
 | branch-misses/order | 0.23 | 0.41 | +80% |
 
-Slower on every axis. Feed clusters 48 levels in a narrow window, `askMin_`/`bidMax_` persist at tightest bound, plain walk crosses 0-1 empty levels almost always. Bitset adds a load+ctz+branch to solve a problem (long empty runs) this feed doesn't have. Reverted, not flagged: nothing here exercises the case it'd help.
 
-## Sharding: engines scale, one producer does not
+Slower on every axis. Probably due to simulation running with liquid fake asset. Interesting to test in low-liquidity market.
+
+## Sharding
 
 `shard.h`: N physical-core-pinned workers, 1 queue + 1 `OrderBook`/symbol each. Queue: `spsc_queue.h`, 256-command batches. Unbatched 1-at-a-time tried first: ~4x cost/order, same cross-core tax the harness paid before fix 2 above.
 
@@ -222,17 +224,12 @@ Producer-only table, 3 modes, same feed, same 40 replays, 8 interleaved runs:
 
 Batched beats round-robin (4.0-4.2 ns vs 4.6-4.9 ns) but loses to unbatched per-destination (3.1-3.9 ns), the opposite of what the micro-benchmark predicted. `test`: 14/14 pass. `bench_sharded`: no execution-count mismatches, all 3 modes.
 
+
 Per-destination and round-robin should be identical code for this benchmark (1 symbol, so both reduce to `for i in 0..n: submit(symbolIds[0], raw_feed[i])`), but aren't: 3.05-3.89 ns vs 4.61-4.94 ns is too large and too consistent to be noise. Not confirmed via `perf`, but the shape fits a compiler-codegen difference: per-destination's outer-loop-over-symbols structure gives LTO+inlining a single, provably-unchanging `symbolId` across the whole inner loop, likely letting it hoist the `route_[symbolId]` load out of the loop entirely on its own, the same thing `submitBatch()` does by hand. `feedSymbolBatched()`'s explicit run-boundary scan (`while(j<n && raw_feed[j].price!=0) ++j`) then costs more than the hand-amortized lookup saves, at this feed's 2.01-order average run length: real overhead, no offsetting win to pay for it once the compiler had already solved the problem for free.
 
 Conclusion: `submitBatch()` is real and correct, but not a win for this feed's shape, where per-destination submission order already lets the compiler do the amortization on its own. It should still be a win in a setting the compiler can't optimize around: a real caller passing `symbolId` at runtime, decoded per-message from a wire format, where the compiler has no way to prove it's loop-invariant, so hand-amortizing the lookup would matter again. That's not testable without the ingestion module (TODO item 4).
 
 Other levers, not yet tried: fire-and-forget submit for callers that don't need the synchronous id back (already free under LTO when the return value is unused, confirmed via `objdump`, so this one may already be a non-issue for real callers, `submitBatch`'s `outIds = nullptr` covers the batch case too).
-
-## DPDK: not the fix for the pipeline ceiling
-
-DPDK wins on kernel-bypass NIC RX, poll-mode driver, RSS fan-out. No RX path here to bypass: `score_feed.h` is a static array. Confirmed the actual ceiling before the partitioned-producer fix above was `ShardedExchange::submit()`'s fixed per-call cost (3 separate `vector` subscripts + a `unique_ptr` indirection), not thread count: collapsed into 1 `SymbolRoute` struct, 1 lookup, 1 line. That helped the constant, not the O(N) serial-producer shape; the partitioned-producer fix above is what actually broke the shape.
-
-DPDK re-enters once a real wire feed exists: ITCH/FIX decode cost per order would dwarf enqueue overhead, becomes an ingestion-module question then, see TODO.
 
 ## TODO
 
