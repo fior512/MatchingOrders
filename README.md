@@ -1,4 +1,6 @@
+
 # QuantCup limit order book, C++
+
 
 Matching engine from the [QuantCup][] problem. Winning original: hand-coded C, intrusive linked lists, globals.
 
@@ -10,25 +12,60 @@ Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 
 | module | files | status |
 |---|---|---|
-| engine | `order_book.h/.cpp`, `engine.cpp`, `types.h`, `constants.h` | done |
-| harness | `score.cpp`, `spsc_queue.h`, `cpu_topology.h` | done |
-| sharding | `shard.h`, `bench_sharded.cpp` | done |
-| ingestion | none yet | TODO |
-| DPDK | none yet | TODO, blocked on ingestion |
+| order storage | 7 `std::vector` members | fixed static arrays, one arena |
+| price level head/tail | separate fields | interleaved into 1 8-byte struct |
+| touched-list | `vector::push_back` (capacity check/order) | array + counter |
+| CPU pinning | last-online-CPU / CPU 0 (both hit by IRQs) | IRQ-load-ranked, quietest 2 cores |
+| idle producer | `sleep_for(100us)` poll | condition variable park |
+| latency sample buffer | faulted in during timed region | pre-touched before timing |
+| multi-core | none | `shard.h`: 1 `OrderBook` per shard, IRQ-pinned |
+| score mean(avg+sd) | 80.53 | 44-52 |
 
 ## Build
 
-```
-make
-```
+Old: 0.173 cache-misses/order against a 2.2 MB working set that should not miss. the cause was 7 separately heap-allocated vectors, so one FIFO hop touched 3 non-adjacent buffers (`size_`, `trader_`, `next_`) plus vector's own `_M_start` indirection.
 
 Wraps `cmake -G Ninja` + `ninja` into `build/`. Targets: `test` (correctness), `score` (official harness), `bench_engine` (engine only), `bench_sharded` (sharding scaling).
 
 ## Current performance
 
-Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. Absolutes swing 10-20% run to run, ratios stable. Full breakdown: PERFORMANCE.md.
+| metric | before | after | delta |
+|---|---|---|---|
+| cache-misses/order | 0.173 | 0.020 | -88% |
+| cycles/order | 31.0 | 17.3 | -44% |
+| instructions/order | 51.6 | 32.6 | -37% |
+| IPC | 1.66 | 1.88 | +13% |
 
-| module | measure | upstream | this fork |
+Cycles falling faster than instructions, IPC rising: memory-stall removal, not code trimming. Also a counterexample to "SoA always beats AoS", same id read across 3 fields, so 1 interleaved arena wins here.
+
+## IRQ-aware pinning (score.cpp)
+
+Bug: producer pinned to last-online CPU (SMT sibling of a core eating ~40M interrupts/sec). Consumer pinned to CPU 0 (default target for unbound IRQs on most Linux boxes). Both threads sat on the noisiest cores available.
+
+Fix: `cpu_topology.h` reads `/proc/interrupts`, ranks physical cores by interrupt load, hands out the 2 quietest, 1 thread/core, never CPU 0's core. Same logic reused by `shard.h` for N-core sharding.
+
+Other 2 harness bugs, score.cpp:
+
+| bug | cost | fix |
+|---|---|---|
+| idle producer polls `sleep_for(100us)` | re-arms hrtimer ~10k/s on neighbor core | park on condvar |
+| 14 MB sample vector faulted in mid-run | 1 page fault = 1,081,840 ns outlier, ~810ns sd on its own | pre-touch before timing |
+
+111ns original mean batch latency breakdown: engine ~52%, `clock_gettime` (2 calls/batch) ~27%, SPSC drain ~21%. `score` now reports p50/p90/p99/ p99.9/p99.99 + trimmed score. `QC_TIMER=tsc` swaps in rdtsc, off by default.
+
+## Benchmarks
+
+Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor.
+
+| | upstream | this fork |
+|---|---|---|
+| official score `0.5*(mean+sd)` | 80.53 | 44-52 (trimmed 41-46) |
+| mean batch latency, 10 orders, full pipeline | 111 ns | 65-70 ns |
+| engine alone (`bench_engine`) | 5.9 ns/o (169.5M/s) | 3.3 ns/order (303M/s) |
+
+Latency percentiles, full pipeline:
+
+| pct | batch latency | per-order | throughput |
 |---|---|---|---|
 | engine only | M orders/s, bench_engine | 5.9 ns/order (~170 M/s) | 298-348 M/s |
 | full pipeline | official score `0.5*(mean+sd)` | 80.53 | 44-52 (trimmed 41-46) |
@@ -40,7 +77,24 @@ Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. Absolutes swing 10-
 
 ## Threading and scaling
 
-`OrderBook` is instance-scoped, no lock, not thread-safe shared. `score`/`test`/`engine.cpp` use 1 instance via `OrderBook::get()`. `shard.h` gives each symbol its own instance, owned by 1 pinned worker, fed through 1 or more `spsc_queue.h` batch lanes. Each lane is still SPSC, 1 producer thread max. Best ratio is 1 producer thread per shard either direction (more shards on 1 producer, or more producers on 1 shard, both cost throughput, see PERFORMANCE.md).
+`OrderBook` is instance-scoped, no lock, not thread-safe on shared instances. 2 threads on 2 different instances: safe. `score`/`test`/`engine.cpp` still use 1 instance via `OrderBook::get()`. `shard.h` makes 1 instance/symbol.
+
+`shard.h`: N physical-core-pinned worker threads (same IRQ-ranked pinning as above), each owning 1 command queue + N `OrderBook`s. `registerSymbol()` hash-routes a symbol to a shard, so all its orders land on the same book and thread. Queue: `spsc_queue.h` batch ring, 256-command producer batches. Unbatched 1-message-at-a-time was tried first: ~4x cost/order vs the engine itself, same per-message cross-core tax score.cpp's original harness paid.
+
+Measured, feed replicated 1x/shard so shard count is the only variable:
+
+| mode | scaling | notes |
+|---|---|---|
+| matching-only (preloaded queue, pure `limit()`/`cancel()`) | near-linear 1-4 shards, ~150-160 M/s/core | 5 shards inconsistent, `pick_cpus(5)` claims every non-CPU-0 core, starves producer |
+| pipeline (1 producer feeds all shards, realistic shape) | flat, ~110-170 M/s regardless of N | producer's own enqueue cost is the bottleneck once N>1 |
+
+2 bugs found building this:
+
+| bug | symptom | fix |
+|---|---|---|
+| shared `std::atomic` trade counter across shards | every shard's trades serialize on 1 cache line, matching-only table looked flat | per-shard single-writer counter, `t_currentShard` thread-local |
+| `registerSymbol()` hash collision + preload-before-start bench mode | 1 shard's queue overflows before any consumer runs, `flush()` retry loop spins forever | `registerSymbolOnShard()`: explicit placement, sidesteps hash |
+
 
 [QuantCup]: http://www.quantcup.org/home/spec
 [upstream]: https://github.com/ajtulloch/quantcup-orderbook
