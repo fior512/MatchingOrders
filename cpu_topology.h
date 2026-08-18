@@ -1,20 +1,10 @@
 #pragma once
 
-// ---------------------------------------------------------------------------
-// CPU selection.
-//
-// Where a hot thread lands matters more than most code changes: pinning to
-// CPU 0 (the default target for unbound IRQs on most Linux boxes) or to the
-// SMT sibling of a busy interrupt handler stalls the thread through no fault
-// of its own. Rank physical cores by device-interrupt load from
-// /proc/interrupts and hand out the quietest ones, one thread per physical
-// core (SMT siblings share execution units and L2, so two threads on the
-// same physical core do not scale independently).
-//
-// Shared by score.cpp (producer/consumer placement) and shard.h (one shard
-// worker per physical core) so there is exactly one implementation of "which
-// core is quiet" in the tree.
-// ---------------------------------------------------------------------------
+// CPU selection: rank physical cores by IRQ load, hand out quietest first.
+// Pinning to CPU 0 (default IRQ target) or an SMT sibling of a busy IRQ
+// core stalls the thread for free. 1 thread per physical core: SMT
+// siblings share L2/execution units, don't scale independently.
+// Shared by score.cpp and shard.h so "which core is quiet" has 1 impl.
 
 #ifndef __MACH__
 
@@ -26,9 +16,24 @@
 #include <utility>
 #include <vector>
 
+#include <pthread.h>
+#include <sched.h>
 #include <unistd.h>
 
 namespace cputopo {
+
+/* Pin the calling thread to one logical cpu. No-op if cpu < 0 (used
+   throughout as the "let the scheduler decide" sentinel when pick_cpus()
+   ran out of quiet cores). Shared by shard.h's worker threads and
+   bench_sharded.cpp's producer threads so pinning logic lives in one
+   place. */
+inline void pin_this_thread(int cpu) {
+  if (cpu < 0) return;
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  CPU_SET(cpu, &set);
+  pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+}
 
 /* Total device-interrupt count per logical CPU, from /proc/interrupts.
    Timer/IPI rows (LOC, RES, CAL, TLB, ...) have non-numeric ids and are
