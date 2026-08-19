@@ -41,7 +41,7 @@ Cycles fall faster than instructions, IPC rises: memory-stall removal, not code 
 
 111 ns original mean batch latency: engine ~52%, `clock_gettime` (2 calls/batch) ~27%, SPSC drain ~21%. Engine was largest line item pre-fix too.
 
-`score` extras: p50/p90/p99/p99.9/p99.99, 99.9% trimmed score, `QC_TIMER=tsc` (rdtsc, ~15 ns/call less, off by default for score comparability). `mlockall`/`SCHED_FIFO`: degrade with a note if refused, no sudo on this box to confirm clean.
+`score` extras: p50/p90/p99/p99.9/p99.99, 99.9% trimmed score, timer default now rdtsc (`QC_TIMER=gettime` opts back to `clock_gettime`, see Timer overhead below). `mlockall`/`SCHED_FIFO`: degrade with a note if refused. Refused on this box: `RLIMIT_RTPRIO` set via `limits.d`, overridden by systemd's `DefaultLimitRTPRIO=0` (TODO item 1).
 
 ## PMR: checked, not needed
 
@@ -231,13 +231,314 @@ Conclusion: `submitBatch()` is real and correct, but not a win for this feed's s
 
 Other levers, not yet tried: fire-and-forget submit for callers that don't need the synchronous id back (already free under LTO when the return value is unused, confirmed via `objdump`, so this one may already be a non-issue for real callers, `submitBatch`'s `outIds = nullptr` covers the batch case too).
 
+## Timer overhead: rdtsc vs clock_gettime, measured
+
+TODO item 2. `score.cpp` had a `QC_TIMER=tsc` toggle (default `clock_gettime(CLOCK_MONOTONIC)`, `tsc`: `rdtsc` + `lfence`), never measured. `./score`, 5 runs each, overhead as reported by the harness itself:
+
+| timer | overhead ns/batch (5 runs) | mean |
+|---|---|---|
+| clock_gettime | 33.88, 31.72, 32.42, 32.04, 32.29 | 32.47 |
+| rdtsc | 25.20, 27.27, 25.69, 25.89, 25.36 | 25.88 |
+
+~20% less overhead, 6.6ns/batch. Switched rdtsc to default (`QC_TIMER=gettime` opts back for upstream comparison).
+
+Score-level effect, 5 interleaved runs each, tsc vs `QC_TIMER=gettime`:
+
+| timer | raw score (5 runs) | trimmed score (5 runs) |
+|---|---|---|
+| rdtsc | 61.30, 62.53, 62.56, 66.22, 59.52 | 45.29, 43.77, 43.55, 44.68, 41.36 |
+| clock_gettime | 67.75, 56.29, 65.09, 57.87, 71.11 | 46.43, 42.07, 47.30, 42.97, 42.19 |
+
+Overlapping ranges, no consistent winner: `sd` noise (`SCHED_FIFO` unavailable, item 1) swamps the 6.6ns signal at score level. Per-batch reduction is real, just doesn't survive the noise floor here.
+
+## DPDK: not the fix for the pipeline ceiling
+
+DPDK wins on kernel-bypass NIC RX, poll-mode driver, RSS fan-out. No RX path here to bypass: `score_feed.h` is a static array. Confirmed the actual ceiling before the partitioned-producer fix above was `ShardedExchange::submit()`'s fixed per-call cost (3 separate `vector` subscripts + a `unique_ptr` indirection), not thread count: collapsed into 1 `SymbolRoute` struct, 1 lookup, 1 line. That helped the constant, not the O(N) serial-producer shape; the partitioned-producer fix above is what actually broke the shape.
+
+DPDK re-enters once a real wire feed exists: ITCH/FIX decode cost per order would dwarf enqueue overhead, becomes an ingestion-module question then, see TODO.
+
+Superseded below: decode does not dwarf enqueue, RX/syscall cost does, by an order of magnitude. See RX/syscall amortization and End-to-end pipeline.
+
+## submitBatch() hoist: does it survive a runtime symbolId, resolved
+
+Item 3 asked whether the compiler's hoist of `route_[symbolId]` out of `feedOncePerDestination`'s inner loop depends on `symbolId` being compile-time visible. Checked the disassembly instead of waiting on the ingestion module.
+
+`objdump -d bench_sharded`, `feedOncePerDestination`:
+
+```
+8d20: mov (%rax),%ebx      ; symbolId loaded from vector, real runtime value
+8d2d: shl $0x6,%rbx        ; symbolId * sizeof(SymbolRoute) (64B, alignas(64))
+8d31: jmp 8da0             ; inner loop entered with offset precomputed
+...
+8da0: mov 0x18(%rbp),%rax  ; route_.data()
+8da4: add %rbx,%rax        ; + offset computed once above
+```
+
+Offset computed once per outer-loop iteration, reused per order. LICM on loop-invariance, not constant-propagation of `symbolId` (1 `.constprop.0` clone, value loaded from memory not baked in as an immediate; the actual propagated arg is `n`, the batch length).
+
+Answer: hoist survives a runtime-decoded `symbolId` as long as same-symbol orders arrive grouped (`feedOncePerDestination`'s shape). Doesn't survive interleaved symbols — that's `feedOnce`'s round-robin case, already in the Producer throughput table (round-robin 4.61-4.94 ns vs per-destination 3.05-3.89 ns vs `submitBatch()` 4.02-4.17 ns).
+
+## Engine micro-work: checked, no lever found
+
+Read `order_book.cpp` end to end for item 8 candidates. Already tight: arena-based intrusive lists, lazy cancel (1 store), touched-list reset instead of memset, `askMin_`/`bidMax_` hoisted to locals, LTO inlines `execution()` away entirely. Branch-miss rate (7.4-9.5%) is the only number with headroom, but it's data-dependent (`order.side`, price-crosses-book, `sz < orderSize`), not structural. No code change made.
+
+## Ingestion decode cost, measured ahead of the module
+
+Item 4/5's blocking assumption ("decode would dwarf enqueue overhead") was untested. Built `bench_ingest.cpp`: decode-only, no engine, no queue, no `score.cpp`.
+
+Protocol: NASDAQ ITCH 5.0, but modeled at this engine's own field widths (`Field` 4B, `t_price` u16, `t_size` u32), not real ITCH's (4-byte/4-decimal prices, 8-byte symbols — a real feed would need lossy narrowing onto this engine's types, not measured here). Keeps the properties that make wire decode cost more than a `memcpy`: type-tagged messages (branch per message), big-endian multi-byte fields, variable record length, stock-locate indirection (Add Order carries a 2-byte locate code, not the ticker — real symbol-table lookup, not a field reinterpret). Delete not Cancel: ITCH's Order Delete (no quantity field) matches this engine's `cancel()` exactly; ITCH's partial Order Cancel has no equivalent here (engine has no partial-cancel path).
+
+`raw_feed[]` encoded once at init (1 Stock Directory message, then Add/Delete per order), decoded back and correctness-checked field by field before timing starts. Timed region starts after the locate table is seeded, same as a real session.
+
+| metric | naive (symbol inline) | ITCH-modeled (locate indirection) |
+|---|---|---|
+| ns/order | 0.89-0.93 | 1.11-1.14 |
+| cycles/order | 4.70-4.85 | 5.84-5.94 |
+| instr/order | 15.51 | 23.01 |
+| branch-miss/order | ~0 (0.01-0.29%) | ~0 (0.84-0.95%) |
+
+Locate indirection costs ~0.2 ns/order. Either way, decode stays well under enqueue cost (3.05-4.94 ns/order, Producer throughput table above): a third to a fifth of it. Not the ceiling.
+
+MoldUDP64 framing (per-packet header + 2-byte length prefix) not benchmarked: cheaper than the locate lookup already measured, amortizes toward 0 as messages/packet grows. Estimate under 0.1-0.3 ns/order, below the producer table's own noise floor.
+
+Remaining, not measured: sequence-gap detection/recovery (design problem), rest of ITCH's message set, lossy narrowing onto this engine's types. None of this touches `score.cpp` — separate binary, same as every other bench here.
+
+## Real ITCH file: `itch_wire.h` checked against ground truth
+
+Item 9. Pulled a real NASDAQ session via range request (HTTPS mirror, `emi.nasdaq.com/ITCH`, no FTP needed — sandbox and CI both had FTP outbound blocked, HTTPS wasn't): first 50MB of `08302019.NASDAQ_ITCH50.gz`, decompresses to 129MB, 4,370,635 complete messages before the range cutoff truncates the last frame.
+
+Built `itch_real.h` + `bench_itch_real.cpp`, separate from `itch_wire.h` (that header stays intentionally synthetic/narrower, this one exists to check it against reality). Byte layout for all 14 message types in the sample verified two ways: summed field widths matched the spec's arithmetic, and every single instance of a type in the file matched that type's length prefix exactly — no variance, no guessing from memory.
+
+Decode-only throughput, 4.37M real messages, in-memory, 3 runs:
+
+| run | ns/msg | M msg/s |
+|---|---|---|
+| 1 | 5.77 | 173.16 |
+| 2 | 5.70 | 175.41 |
+| 3 | 5.69 | 175.73 |
+
+CppTrader's own claim (real 283M-message file): 24 ns/msg, 41 M msg/s. Not apples-to-apples: their number likely includes order-book maintenance and a 6.5x larger file read from disk, not a warm in-memory decode-only pass like this one. Decode alone here is ~4x their number; too little is known about what their 24ns covers to call this a win.
+
+Narrowing check, Add Order messages (A+F) only, real 8-byte stock / 4-decimal price onto this engine's 4-char `Field` / 2-decimal `uint16 t_price`:
+
+| what breaks | count | % of 1,820,651 Add Orders |
+|---|---|---|
+| symbol >4 chars, truncates | 89,850 | 4.94% |
+| price >655.35, overflows | 23,291 | 1.28% |
+| price sub-cent, loses digits | 894 | 0.05% |
+
+The narrowing isn't free: ~5% of real symbols and ~1.3% of real prices don't fit this engine's types as-is. Quantified, not just noted, for the first time.
+
+Scope boundary: this checks decode correctness and quantifies narrowing loss. It does not reconstruct real order flow into the live matching engine — that needs tracking each order's 8-byte reference number across Add/Cancel/Delete/Replace/Execute to route later messages to the right book, closer to item 10's "running exchange process" than a decode benchmark. Not attempted here.
+
+Sample file isn't checked in (129MB decompressed, `testdata/` gitignored). Regenerate: `curl -r 0-52428800 -o testdata/itch_sample.gz "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/08302019.NASDAQ_ITCH50.gz" && zcat testdata/itch_sample.gz > testdata/itch_sample.bin`.
+
+## RX/syscall amortization, measured
+
+Built `bench_ingest_rx.cpp`: real loopback UDP. 1 producer thread sends the encoded feed continuously; 1 consumer thread `recv()`s and decodes (`itch_wire.h`'s `Decoder`), counting orders over a 300ms window (100ms warm-up). Sweeps messages/datagram. Separate binary, never touches `score.cpp`/`test.cpp`.
+
+Number is send+kernel-delivery+recv+decode combined, not recv/decode alone — loopback UDP delivery on Linux runs synchronously inside the sender's `send()`, so the two sides aren't separable with plain sockets.
+
+| messages/datagram | ns/order | M orders/s | drops observed |
+|---|---|---|---|
+| 1 | 2160-2566 | 0.39-0.46 | 0 |
+| 8 | 274-321 | 3.11-3.64 | 0 |
+| 32 | 70-83 | 12.04-14.16 | 0 |
+| 128 | 17.7-21 | 47.59-56.60 | 0, occasionally >0 |
+| 512 | 5.1-6.3 | 159-185 | consistently >0 (thousands/run) |
+
+`SO_RCVBUF` requested at 1MB, not read back to confirm (likely clamped to `rmem_max`). Drops via `/proc/net/snmp` system-wide `RcvbufErrors`. At 512/datagram producer outruns consumer, so that row is a drain-rate floor, not lossless delivery — trust the 1-32 rows (0 drops).
+
+Confirms the ceiling: at 1 msg/datagram, combined cost (~2.1-2.6 μs/order) is ~2000x pure decode (1.1 ns/order). Even the 32-msg row (70-83 ns/order, 0 drops) dwarfs decode+enqueue combined (1.1 + 3.05-4.94 ns/order) by an order of magnitude. Real target for DPDK: the gap is syscall/kernel-delivery overhead, not decode.
+
+DPDK stays unbuilt on this box: needs hugepage reservation, root, `vfio-pci` NIC rebind. `RLIMIT_MEMLOCK` itself is no longer part of the blocker — unlimited since item 1's reboot (see RLIMIT_RTPRIO section below) — but hugepage-pool reservation, root, and the NIC rebind still are.
+
+## End-to-end pipeline, wired and measured
+
+Built `bench_pipeline.cpp`: real loopback UDP -> ITCH-modeled decode -> real matching engine (`shard.h`, 1 shard), wired together. Separate binary. 3 pinned cores: sender, RX+decode+enqueue, matching worker.
+
+Prediction before running: RX floor ~12-14 M orders/s (32 msgs/datagram, 0 drops, section above); matching (298-348 M/s) and decode (877-901 M/s) both far above that, so end-to-end should land near the RX floor.
+
+Correctness gate, decode -> engine, no sockets: 35759 orders, 33774 executions — matches `bench_sharded.cpp`'s `kExecsPerReplay` exactly.
+
+Throughput sweep, 2 runs:
+
+| messages/datagram | ns/order | M orders/s | drops observed |
+|---|---|---|---|
+| 1 | 2214.9-2361.8 | 0.42-0.45 | 0 |
+| 8 | 276.5-297.4 | 3.36-3.62 | 0 |
+| 32 | 69.5-77.1 | 12.98-14.40 | 0 |
+| 128 | 19.6-19.7 | 50.69-50.97 | 0 |
+| 512 | 7.1-7.3 | 137.20-141.07 | 234449-248632 |
+
+1-128 msgs/datagram: matches the RX-only range, prediction holds. 512: drops jump ~30-40x vs RX-only at the same setting — `submit()`/`cancel()` does more work than plain decode, so the RX+decode+enqueue thread falls behind faster. That row is a drain-rate number under heavy loss, same caveat as RX-only's 512 row, worse here.
+
+Bottom line: RX/syscall cost confirmed as the end-to-end ceiling. 32 msgs/datagram (0 drops both isolated and wired) lands at ~13-14 M orders/s either way; matching/decode capacity never become visible downstream of RX.
+
+## RLIMIT_RTPRIO: unblocked, SCHED_FIFO measured, made things worse
+
+Reboot picked up `/etc/systemd/system.conf.d/` override: `DefaultLimitRTPRIO` 0 -> 99, `DefaultLimitMEMLOCK` unlimited. `ulimit -r`/`ulimit -l` confirm both live.
+
+`isolcpus`/`nohz_full`/`irqaffinity` (item 1's other half): still not done, no such flags in `/proc/cmdline`. Needs a separate kernel-cmdline edit + reboot.
+
+Added opt-in `SCHED_FIFO` (`cputopo::maybe_set_realtime()`, priority 50, gated by `QC_RT=1` env var) to `shard.h`'s worker threads and `bench_sharded.cpp`'s producer threads. Tested `bench_sharded`'s matching-only table, shard=6 row, 5 runs each, `QC_RT=0` vs `QC_RT=1`, same binary, same box:
+
+| condition | M orders/s across 5 runs |
+|---|---|
+| baseline | 400.7, 891.3, 696.6, 687.0, 781.3 |
+| `QC_RT=1` | 8.9, 764.9, 9.1, 683.0, 751.5 |
+
+`QC_RT=1` doesn't tighten spread, it adds catastrophic outliers: 2 of 5 runs collapsed to ~9 M/s. Cause: every shard/producer thread here busy-spins (`Shard::run()`'s poll loop, `spsc_queue.h`'s producer/consumer). Multiple `SCHED_FIFO` threads share the box's single RT budget (`sched_rt_runtime_us=950000` of `sched_rt_period_us=1000000`, unmodified default). When the group's combined RT runtime hits that cap inside one period, the kernel throttles every RT thread on the box at once until the next period — a stall, not a slowdown, and it gets worse with more shards/producers since that's more spinners against the same shared budget. Couldn't confirm the throttle event directly (`dmesg` not permitted in this environment), but the symptom — stalls only under `QC_RT=1`, never baseline, scaling with thread count — is the throttle's known signature, not thermal or scheduler noise.
+
+`maybe_set_realtime()` stays in the tree, opt-in, default off: real result worth keeping, not worth using as configured. Fixing it for real would mean either raising `sched_rt_runtime_us` toward `sched_rt_period_us` (trades the safety margin that stops a runaway RT thread from locking out the rest of the box) or moving off busy-spin waits in `shard.h`/`spsc_queue.h` first — bigger change, not attempted here.
+
+## A standing exchange process, item 10
+
+Every other binary in this repo runs once and exits. Built `gateway.cpp`: TCP order-entry server, 1 gateway thread (epoll over every client socket, single producer into `shard.h`'s 1 shard — 2 producers on 1 lane corrupts state, so N connections multiplexed onto 1 thread → 1 lane is the only safe shape) plus the shard's own matching worker thread from `ShardedExchange::start()`. `gateway_wire.h`: minimal length-prefixed order-entry protocol, separate from `itch_wire.h` (that's market data; order entry is closer to OUCH in the real world, not ITCH). 4 fixed demo symbols (AAPL/MSFT/GOOG/AMZN), not a real symbol universe — proving multi-symbol routing works doesn't need one.
+
+Deliberately not a throughput number: `bench_pipeline.cpp` already owns that, and a real `execution()` callback puts the execution-report path back in the hot loop LTO deletes in every other bench here (`CMakeLists.txt`'s own comment on this) — those numbers wouldn't transfer. `gateway_smoketest.cpp` is a liveness/correctness harness instead: 2 real TCP sessions, resting order, crossing order, execution reports on both sides, cancel-ownership rejection, cancel by the real owner, bad-price rejection, unknown-symbol rejection. All 8 checks pass. `kill -INT` (SIGINT) shuts it down clean: `exch.stop()` joins the shard thread, no hang.
+
+Bug caught by the liveness test, not by inspection: first run, Acks worked but no execution reports ever arrived. Cause: `shard.h`'s `submitOrder()` only auto-flushes a lane every `kBatchSize` (256) commands — the batching that makes a replayed feed fast. A live gateway sees 1-2 orders per read event, so without an explicit flush those commands sat buffered in the lane forever and never reached the matcher. Fixed with `exch.drain()` once per read event in `handleReadable()` — a latency-for-correctness trade, not a throughput one, and the right one here since this item was never about throughput.
+
+3 design decisions, driven by real constraints in the existing code, not preference:
+
+- **Arena-full rejection at the gateway, not the engine.** `OrderBook`'s order arena (`kMaxNumOrders` = 101000) has no bounds check by design — `bench_pipeline.cpp` only survives by calling `resetSymbol()` periodically, which a real service can't do without wiping the book. A standing gateway tracks orders-submitted per symbol and rejects (`RejectReason::kArenaFull`) past the cap instead, at the system boundary where a reject is the correct response, not inside the hot matching loop.
+- **Cancel ownership enforced at the gateway.** `OrderBook::cancel(t_orderid)` takes a bare id — any caller can cancel any order, no ownership concept in the engine at all. The gateway keeps `exchangeOrderId -> owning fd` and rejects (`kNotOwner`) a cancel from the wrong session.
+- **Execution reports carry no order id, only route by session.** `t_execution` is `t_order` — symbol/trader/side/price/size, nothing that identifies which of a session's own orders a fill belongs to. `order.trader` (4 bytes) is repurposed to carry the session's fd for routing; a session with 2+ live orders on the same symbol at the same price has no wire-level way to tell which one filled. Real order-entry protocols (OUCH included) carry an order token specifically to avoid this. Not fixed here — would mean widening `t_execution`, an engine change, not a gateway one.
+
+## CI + sanitizer builds, item 13
+
+Found the actual CI blocker first, before writing any workflow: `find_package(Boost 1.54 COMPONENTS REQUIRED)` in `CMakeLists.txt`, but Boost usage across the whole tree turned out to be 3 spots, only 1 real. `grep -rln boost *.h *.cpp`: `types.h` included `boost/serialization/strong_typedef.hpp` with `BOOST_STRONG_TYPEDEF` never invoked anywhere; `engine.cpp` included 2 `boost/intrusive` headers, neither type used in the file (dead leftovers from upstream's original engine, predates this fork's rewrite); `order_book.h`'s `class OrderBook : public boost::noncopyable` was the only real usage. Replaced with an explicit deleted copy constructor/assignment (2 lines, same semantics), dropped both dead includes, removed `find_package(Boost...)` from `CMakeLists.txt` entirely. Full clean rebuild + `test` (14/14) confirms nothing depended on it transitively. Boost is no longer a dependency of this repo.
+
+Separate bug hit along the way: `cmake_minimum_required(VERSION 2.6)` is rejected outright by the CMake on this box (and would be on any fresh CI runner) — `Compatibility with CMake < 3.5 has been removed`. Bumped to 3.10.
+
+`CMakeLists.txt` also hardcoded `set(CMAKE_BUILD_TYPE Release)` unconditionally, which silently overrode `-DCMAKE_BUILD_TYPE=Debug` from the command line — would have made a sanitizer build impossible to select. Fixed to only default when unset, and split the flags: `-flto` for Release (unrelated to sanitizers, kept as before), `-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1` for Debug, on both `CMAKE_CXX_FLAGS` and `CMAKE_EXE_LINKER_FLAGS` (sanitizers need to land at both compile and link time).
+
+Checked for the known ASan risk before running anything: `OrderBook` is ~1.6MB (`kMaxPrice+1`-sized `Level` ladders + 3 `kMaxNumOrders`-sized arrays) — a stack-allocated instance would blow the default stack under ASan's redzones. `grep -rn "OrderBook "` across the tree: only 2 real instantiations, `order_book.cpp`'s `static OrderBook ob` (function-local static, not stack) and `shard.h`'s `make_unique<OrderBook>()` (heap). No stack-allocation risk anywhere in the tree.
+
+Ran `test` (the 14-test correctness harness, real `execution()`, known-correct expected output) and `score` (real `execution()` + real SPSC producer/consumer, the concurrent path ASan/TSan-class bugs actually hide in) under `-fsanitize=address,undefined`: both clean, 0 reports. `score`'s number under sanitizers (223-247, trimmed) isn't comparable to the real one (57-70) — 3-4x sanitizer overhead, expected, not a regression; the run only exists to sanitizer-check the concurrent path, not to produce a number anyone should read.
+
+`.github/workflows/ci.yml`: 2 jobs. `release` builds every target (compile-checks the whole tree, including `gateway`/every `bench_*`) and runs `test`. `sanitizers` builds Debug+ASan+UBSan and runs `test` + a 60s-capped `score`. Neither job runs `bench_sharded`/`bench_ingest_rx`/`bench_pipeline`/`bench_itch_real`: `bench_sharded` alone swings 400-891 M/s run to run even on a quiet dedicated box (measured in the RLIMIT_RTPRIO section above) — flaky by construction on a shared CI runner, not a real failure signal. `bench_itch_real` additionally needs `testdata/`, gitignored, never present in CI. Simulated both jobs' exact commands locally before trusting the workflow file: both pass.
+
+## Write-ahead log: durability, measured not assumed
+
+Raised directly by comparing this repo's numbers against real venues/published benchmarks (ranjan2829, CppTrader, LiquidBook land near 8 M orders/s; this repo's wired number is 13-14 M/s): the gap isn't a measurement error, it's that "production" includes durability, risk checks, real network, and this repo's numbers included none of it. WAL is the first of those actually built and measured, not just named as a gap.
+
+`wal.h`: logs inbound commands (Add/Cancel), not executions — matching is fully deterministic (fixed arena, monotonic `curOrderID_`, FIFO per level, no clock/RNG in the matching path), so replaying the same commands into a fresh `ShardedExchange` rebuilds the identical book. Group commit: `gateway.cpp`'s `commitPending()` stages every order/cancel that arrived since the last commit, writes the whole batch with 1 `write()` + 1 `fdatasync()`, only then calls `exch.submit()`/`exch.cancel()` and sends Ack/CancelAck — matching and client acknowledgment both wait for the commit, not just the ack, so a pre-crash match can never be reported to a counterparty and then evaporate on replay.
+
+Real bug caught by the crash-recovery test itself, not by inspection: first version used `lseek(SEEK_END)` to know how much of the log was real data. `fallocate()` without `FALLOC_FL_KEEP_SIZE` sets the file's reported size to the full preallocation immediately — so after 1 real order, restart saw "256MB of existing data" and replayed 101001 zero-filled garbage entries from the never-written tail, walking straight into the arena cap. Fixed with an 8-byte header (durable entry count), synced *after* the data it covers, so file size can never lie about how much is real. This is the same fdatasync/metadata-timing class of bug the advisor flagged going in — it just showed up as a replay-correctness bug instead of a throughput one.
+
+Crash-recovery, actually tested, not just implemented: submit a resting order (`Ack` confirms durable) → `kill -9` the gateway (real crash, no clean shutdown) → restart with the same log file → replay reconstructs the book → a *new* session submits a crossing order → it fills at the exact price/size of the pre-crash order. Full cycle, verified end to end, not asserted.
+
+`bench_wal.cpp`: isolates the WAL's own throughput cost from network and matching (same reasoning as `bench_ingest_rx.cpp` isolating RX). Sweeps commit batch size, sync on vs off:
+
+| batch size | sync ns/order | sync M orders/s | sync/nosync cost ratio |
+|---|---|---|---|
+| 1 | 1554.8 | 0.64 | 1.7x |
+| 8 | 176.5 | 5.66 | 1.5x |
+| 32 | 47.2 | 21.20 | 1.5x |
+| 128 | 14.3 | 70.04 | 1.3x |
+| 256 | 8.9 | 112.56 | 1.2x |
+
+Batch=1 (no group commit, effectively sync-per-order) is the 4-order-of-magnitude cliff the advisor predicted going in: 0.64 M/s, worse than any other stage measured in this repo by a wide margin. Batch=256 lands at 112.56 M/s — still comfortably above the ~13-14 M/s RX ceiling, meaning **properly batched, durability is not what would cap this repo's throughput.** The real finding: group-commit batch size trades latency for throughput directly — a client's Ack now waits for however many orders land in the same commit window, so this is a real design knob (commit-every-N-orders vs commit-every-T-microseconds vs commit-per-epoll-iteration, what `gateway.cpp` currently does), not a free win.
+
+What this does and doesn't close: WAL durability was 1 of 5 gaps named when asked what "basic production" needs (durability, risk checks, gateway auth, real order types, market data publishing). It's the only one built and measured so far. The 8 M/s comparator figures almost certainly include several of the other 4 at once — this measurement isolates what durability alone costs, not the full gap.
+
+Known limitations, stated not hidden: `fdatasync` on a consumer NVMe without power-loss protection confirms the drive accepted the write, not that it survives an actual power loss — real venues replicate the log across machines, not just to 1 local disk. No snapshot/compaction: the log grows monotonically and replay has no bound past `kMaxNumOrders` per symbol, same arena cap live traffic already enforces. A recovered order (no live session, `gOrderOwner` = -1) is permanently uncancellable through the client protocol — intentional consequence of the design, not a bug, but worth naming: real recovery needs an admin/reconciliation path this doesn't have.
+
+## Pre-trade risk checks, and the arena cap measured for real
+
+Advisor's pick for the next gap, of the 5 named against ranjan2829/CppTrader/LiquidBook-class comparators: risk checks sit directly in the accept path (unlike auth, a handshake cost) and need no new engine surface (unlike order types/market data). Added to `handleNewOrder()`, before staging into `gPending` — a rejected order never enters the WAL:
+
+- **Price collar**: reject a limit >10% from the symbol's last traded price. State (`gLastTradePrice`) updates in `drainExecutions()` only — `execution()` runs on the shard thread and must never be read cross-thread.
+- **Max order size / max notional**: pure per-order arithmetic, no state.
+- **Position limit**: caps a session's gross *resting* exposure (signed sum of accepted-and-not-cancelled order sizes) per symbol. Stated approximation, not precise net position: this repo can't correlate a fill back to the order it filled (`t_execution` carries no order id, same gap `gateway_wire.h`'s `ExecutionMsg` already documents), so a filled-but-uncancelled order still counts at full original size. Conservative in the safe direction (over-restrictive, never under).
+- **Self-trade prevention**: not implemented. Needs a pre-match hook (does the incoming order cross a resting order from the same session) that `OrderBook::limit()` doesn't have — matches and returns, no pre-check callback. Real engine-level gap, named rather than half-built.
+
+All 4 implemented checks verified firing correctly (dedicated test: max-size reject, max-notional reject, 5-order accumulation to the position limit then reject, price-collar reject after a real trade sets the reference price, and an in-collar order accepted) before trusting them under load.
+
+**Built the harness item 10/14 never had**: `gateway_smoketest.cpp` is a fixed 8-step correctness sequence, not a throughput measurement — "minimal requirement for a live production benchmark" needs a sustained-load client, which didn't exist. `bench_gateway_load.cpp`: N real TCP connections, windowed (64 in-flight per connection, not fire-and-forget), fixed duration, reports accepted/rejected/filled counts and orders/s.
+
+First version had no flow control at all. Result: 8 connections blasted 1.9M frames in 10s against a gateway that could only ack ~44K of them (2.3%), and the gateway became unresponsive to `SIGINT` for 10+ seconds after the client disconnected, needing `kill -9`. Root cause: `Session::openOrders` only shrinks on an explicit `Cancel` — a filled order (gateway has no way to know a resting order got matched, same order-id gap noted above) stays in the list forever, so a session that trades continuously without ever cancelling grows that list unboundedly, and disconnect cleanup (`closeSession`) has to walk all of it. Real, now-quantified consequence of the already-documented order-id gap, not a new one. Fixed the *harness* (added the window — a real load generator paces itself) rather than the gateway, since the underlying limitation is already named; rerunning with windowing confirmed clean shutdown in every case afterward.
+
+**The other real finding, bigger than the first throughput number**: an 8-connection/10s run hit `acked == 404,000` *exactly* — 4 symbols × the original `kMaxNumOrders` (101,000), the fixed arena's hard cap, filled to capacity and then rejecting (`kArenaFull`) for the rest of the run. Not a bug: this is `OrderBook`'s documented no-bounds-check-by-design arena working exactly as the gateway's boundary rejection was built to handle (item 10). But it was now measured, not abstract: **at ~40K orders/s across 4 symbols, a symbol's entire lifetime order capacity exhausted in about 10 seconds**, with no snapshot/compaction to reclaim it (same limitation the WAL section already names). A genuinely liquid real symbol would hit this wall in well under a minute — the sharpest concrete gap toward "production" found in this whole exercise, sharper than durability (below).
+
+This meant the first sync=1/sync=0 comparison had to use *different* window lengths (4s vs 2s) just to stay under the cap — a durability delta drawn from 2 different durations is an artifact you'd have to caveat forever, not a clean number. Two dead ends checked before the real fix: cancelling doesn't reclaim anything (`limit()` bumps `curOrderID_` on every call, resting or fully-matched, `order_book.cpp:130`/`:177`; `cancel()` only zeroes `size_[orderid]`); slot reuse isn't the minimal fix either (ids are handed to clients as `t_orderid` — reusing a slot lets a stale client cancel zero a *different* live order, and the gateway can't screen it because it never learns an order filled, same order-id gap named 3 times now — real fix needs an order id added to `t_execution` plus generation bits in the id, an engine change touching the hot path and `score`'s comparability, wrong time for it).
+
+**Fix: raised `kMaxNumOrders`** from 101,000 to 2,000,000 (`constants.h`), deliberately framed as deferral, not a fix — moves the wall, doesn't remove it. Memory cost measured, not guessed: `sizeof(OrderBook)` went from 2.66MB to 33.05MB (empirically checked both), matching the ~16 bytes/order marginal cost (order arena + per-order touched-list entries) plus ~1.05MB fixed cost (the price-level ladders, which don't scale with `kMaxNumOrders`) worked out by hand first and then confirmed against the real number. 4 symbols: ~132MB total, trivial on any modern box. `test` (14/14) and `score` (46.10, within the existing 41-70 range) both confirmed unaffected — the arena's unused tail is never faulted in (`order_book.cpp`'s constructor only zeroes the price ladders, not the order arena), so every existing benchmark's actual working set is untouched by the larger cap.
+
+Clean, matched-duration comparison after the fix — 8 connections, 10s, both runs, neither anywhere near the new (8,000,000-order) cap:
+
+| | sync=1 | sync=0 | delta |
+|---|---|---|---|
+| sent | 888,339 | 1,041,750 | |
+| acked | 887,827 (99.9%) | 1,041,238 (100.0%) | |
+| **throughput** | **88.7K orders/s** | **104.1K orders/s** | **-14.8%** |
+
+Real durability cost under real load (windowed TCP traffic, natural per-epoll-iteration batch sizes, all 4 risk checks active, arena no longer a factor) is much smaller than `bench_wal.cpp`'s isolated batch=1 number (0.64 M/s) suggested — real traffic's natural commit batches are large enough to amortize the sync well past the pathological unbatched case. The isolated benchmark answers "what if batching were bad"; this answers what it actually costs here, without an asterisk.
+
+Advisor was asked for direction on the SIGINT/backlog finding specifically and was temporarily unavailable at that point in the session — proceeded on direct code inspection (confirmed the `openOrders`-growth root cause before fixing the harness) rather than guessing, then re-consulted once reachable again for the arena-cap fix.
+
+## Comparators: CppTrader and liquibook, measured not cited
+
+Every comparator number named earlier in this file (durability section, risk-checks section) was cited from those projects' own published figures, not run locally. This section replaces the citations with real runs, same box, same session, most on the same real ITCH file this repo already uses (`testdata/itch_sample.bin`, item 9: 129MB, 4,370,635 real NASDAQ ITCH 5.0 messages).
+
+**DPDK was the user's first-choice next step, checked and declined first**: `eno1` is this box's only active NIC (`ip -br link`), no spare interface exists to dedicate to it, `vfio-pci` rebinding would sever this box's network connectivity mid-session, no passwordless sudo is available to do it silently, and it's a daily-driver desktop — same reasoning item 1 already used to decline `isolcpus`. Confirmed live (`systemd-detect-virt: none`, no `vfio` module loaded, 0 hugepages reserved) rather than assumed from the existing TODO note. Declined for this box; item 5 stands as written.
+
+**Build notes, both projects**: neither ships a working out-of-the-box CMake configure without extra steps, worth recording since it cost real time.
+- **liquibook**: no CMakeLists at all (MPC/ACE-era build), but `test/perf/pt_order_book.cpp` only includes its own headers + `<iostream>`/`<time.h>` — no ACE dependency in `src/` (`grep -rln "ace/" src` empty). Compiled directly: `g++ -O3 -march=native -std=c++17 -Isrc test/perf/pt_order_book.cpp src/simple/simple_order.cpp -o pt_order_book`. No CMake needed.
+- **CppTrader**: uses `gil` (a pip tool, `.gitlinks` manifest) to pull 4 first-level module repos (Catch2, cpp-optparse, CppBenchmark, CppCommon) plus nested second-level ones each of *those* pull in turn (CppCommon needs `fmt`; CppBenchmark needs `HdrHistogram`, `zlib`; both need their own copy of `CppCMakeScripts` for `Find*.cmake` modules, since each subproject's `CMakeLists.txt` overwrites `CMAKE_MODULE_PATH` to its own local `cmake/` dir rather than inheriting the parent's). Skipped installing `gil`, cloned every leaf directly per `.gitlinks`' explicit repo/branch pins instead — 7 `git clone --depth 1` calls total. Configured and built clean after that (`cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release && ninja`), no source changes needed.
+
+**What each benchmark actually measures** — stated because the 3 codebases don't slice the pipeline the same way, so no row below is a clean single-axis comparison:
+
+| project | binary | what it does | feed |
+|---|---|---|---|
+| this repo | `bench_engine` | matching only, no decode, no network | synthetic in-memory array (`score_feed.h`) |
+| this repo | `bench_itch_real` | ITCH 5.0 decode only, no matching | real NASDAQ file |
+| this repo | `bench_pipeline` | real loopback UDP RX + decode + live matching, wired | synthetic messages sent over real UDP |
+| CppTrader | `cpptrader-performance-matching_engine` | ITCH decode + full order book + matching, in-process, no network | real NASDAQ file (fed via `-i`) |
+| CppTrader | `cpptrader-performance-market_manager[_optimized[_aggressive]]` | same, plus market-data level/depth callbacks; 3 successive hand-optimized implementations shipped in their own repo | real NASDAQ file (fed via `-i`) |
+| liquibook | `pt_order_book` (`test/perf`) | matching only (3 configs: 5-level depth, BBO-only, no depth), in-process, no decode, no network | synthetic random-walk price stream, generated in-process |
+
+CppTrader's benchmark is the only one of the 3 projects built to consume ITCH directly, so it's the one comparator that could run against this repo's exact real-data file unmodified. liquibook has no ITCH decoder at all — its own synthetic feed is the only input its benchmark accepts, so its number is matching-only by construction, the same axis as this repo's `bench_engine`, just not the same feed shape.
+
+**Results, this box, this session, 3 runs each (median given, full spread in parens)**:
+
+| binary | throughput | ns/msg or ns/order |
+|---|---|---|
+| this repo, `bench_engine` (matching only, synthetic) | 297-574 M orders/s (wide swing this session, wider than the 298-348 range in README/earlier sections — not re-explained, just reported honestly) | 1.7-3.4 ns |
+| this repo, `bench_itch_real` (decode only, real file) | 189.81-196.32 M msg/s | 5.09-5.27 ns |
+| this repo, `bench_pipeline` @ 32 msgs/datagram (RX+decode+match, real UDP) | 15.05 M orders/s (this run; 12.98-14.40 in README, same order) | 65.8-66.5 ns |
+| CppTrader `matching_engine` (decode+match, real file) | 15.01-15.35 M msg/s | 65-67 ns |
+| CppTrader `market_manager` (decode+match+levels, real file) | 18.14-18.36 M msg/s | 54-55 ns |
+| CppTrader `market_manager_optimized` (real file) | 38.86-38.92 M msg/s | ~26 ns |
+| CppTrader `market_manager_optimized_aggressive` (real file) | 46.53-48.45 M msg/s | 21-22 ns |
+| liquibook `pt_order_book`, 5-level depth (synthetic, matching only) | 1.61-1.74 M orders/s | 574-621 ns |
+| liquibook `pt_order_book`, BBO only (synthetic, matching only) | 1.61-1.71 M orders/s | 585-621 ns |
+| liquibook `pt_order_book`, no depth (synthetic, matching only) | 1.63-1.72 M orders/s | 582-613 ns |
+
+**Reading these honestly**:
+- **Matching-only vs matching-only** (this repo's `bench_engine` vs liquibook's `pt_order_book`): this repo's matching alone is ~170-330x liquibook's, even at this repo's low end. Feeds aren't identical (liquibook's is a random-walk price stream around a moving mid, this repo's is `score_feed.h`'s fixed pattern), but a gap this wide isn't a feed-shape artifact — liquibook's `SimpleOrderBook` does real allocation (`new`/`delete` per order in the perf harness itself) and STL-container-backed depth tracking per level; this repo's arena is fixed-size, no allocation on the hot path at all, which is the entire premise of the "vector to static array" rewrite documented at the top of this file.
+- **Real-file, decode+match combined**: this repo has no single binary that does decode+match+market-data-callbacks together the way CppTrader's does — `bench_itch_real` (decode only) and `bench_engine` (match only, synthetic) are separate numbers, never summed here because summing throughputs from 2 different benchmark runs isn't a real measurement. The closest real comparison is `bench_pipeline` (RX+decode+match, wired, real UDP, ~15 M orders/s this run) against CppTrader's `matching_engine` (decode+match, in-process, no network, ~15 M msg/s) — both land in the same band despite `bench_pipeline` paying a real syscall/UDP-RX cost CppTrader's number doesn't pay at all, since CppTrader reads the file directly, no network hop. That's a real, if partial, signal that this repo's RX layer (already identified as the actual ceiling, item 5) isn't losing ground to a comparator that skips RX entirely.
+- **CppTrader's 3 successive self-optimizations** (14→18→39→47 M msg/s, `matching_engine`→`market_manager`→`_optimized`→`_optimized_aggressive`) show the same kind of gain this repo got going from upstream's ~170 M/s to this fork's 298-574 M/s matching-only number — different codebase, same shape of result: allocation removal and cache-layout work move these numbers by an order of magnitude, network/decode work doesn't.
+- **Not measured**: CppTrader's and liquibook's own published README/PERFORMANCE.md numbers weren't rerun to check reproducibility on the hardware they used — only this box's numbers are new here. CppTrader's own README claims 24 ns/msg (41 M msg/s) on a larger (283M-message) file for their baseline; this run's 65-67 ns/msg on the smaller 4.37M-message sample isn't a contradiction of that (different file, different message-type mix, un-warmed caches on a much shorter run), just not directly reconciled here.
+
 ## TODO
 
-1. **Measurement environment**: sd still the largest term in official score. `isolcpus`+`nohz_full`+`irqaffinity`, `RLIMIT_RTPRIO` (needs sudo, not on this box).
-2. **Timer overhead**: ~40% of mean batch latency is `clock_gettime`. `QC_TIMER=tsc` already helps, off by default for score comparability.
-3. **Reassess `submitBatch()` against a real caller**: wired into `bench_sharded.cpp` and measured against the real feed, not just the idealized micro-benchmark, no win there (see Producer throughput section above): per-destination's unbatched loop already lets the compiler hoist the `SymbolRoute` lookup on its own for a compile-time-visible `symbolId`. Open question until the ingestion module exists: does that hoist still happen when `symbolId` is decoded at runtime, not loop-invariant to the compiler.
-4. **Ingestion module**: wire-protocol decode, replaces `score_feed.h`'s static array.
-5. **DPDK module**: kernel-bypass RX, RSS fan-out. Blocked on ingestion.
+1. **Measurement environment**: sd still the largest term in official score. `RLIMIT_RTPRIO`/`RLIMIT_MEMLOCK` unblocked, `SCHED_FIFO` measured, made things worse (see section above) — RT-budget throttling across spinning threads, not a fix. `isolcpus`+`nohz_full`+`irqaffinity` would need a kernel cmdline change + reboot: declined, this box is a daily-driver desktop, pinning 10 of 12 CPUs away from everything else isn't worth it here. Closed, not parked — won't revisit on this box.
+2. **Timer overhead**: done, see section above. rdtsc now default, ~20% less overhead than `clock_gettime`.
+3. **Reassess `submitBatch()` against a real caller**: done, see section above. Genuine LICM on a runtime value, survives real ingestion as long as same-symbol orders arrive grouped.
+4. **Ingestion module**: wire-protocol decode, replaces `score_feed.h`'s static array. Done: protocol picked (ITCH 5.0), decode/RX/end-to-end measured (see sections above), RX confirmed as the real ceiling (~13-14 M orders/s). Remaining: sequence-gap detection/recovery (design problem). ITCH partial-Cancel/Replace not a decode gap — `cancel()` has no partial-cancel path (item 8), engine-capability question not ingestion.
+5. **DPDK module**: kernel-bypass RX, RSS fan-out. Gap confirmed (~13-14 M orders/s RX ceiling vs 298-348 M/s matching, over an order of magnitude). Unbuilt: needs hugepage reservation, root, `vfio-pci` NIC rebind. `RLIMIT_MEMLOCK` no longer part of it (item 1, unlimited since the reboot). Re-checked live when picked as next step: `eno1` is this box's only NIC, no spare device, `vfio-pci` rebind would drop this box's own network mid-session, no passwordless sudo. Declined for this box, same reasoning as item 1. Still open for any box with a spare NIC.
+17. **Comparators run locally, not just cited**: done, see "Comparators: CppTrader and liquibook, measured not cited" above. Both built from source (liquibook: no CMake needed, no ACE dependency in the actually-used code; CppTrader: `gil`'s dependency tree walked and cloned manually, 7 repos, 2 levels deep). CppTrader's `matching_engine`/`market_manager[_optimized[_aggressive]]` run against the exact same real NASDAQ ITCH file this repo's own `bench_itch_real` uses. liquibook's `pt_order_book` run against its own synthetic feed (no ITCH decoder in that project). Matching-only vs matching-only (this repo's `bench_engine` vs liquibook): ~170-330x. Real-file decode+match (CppTrader `matching_engine`, no network) vs this repo's real-file RX+decode+match (`bench_pipeline`, real UDP): same band, ~15 M/s both, despite this repo paying a network hop CppTrader's number doesn't. Remaining: no single binary in this repo does decode+match+market-data-callbacks together the way CppTrader's does, so that specific 3-way combination was never summed into one number.
 6. **Multi-VM sharding**: 1 `ShardedExchange`/VM, disjoint symbols, trades SPSC hop for network hop. Only worth it past single-host core count.
 7. **Real MPSC queue for shard ingress**: only useful once traffic can't be presplit ahead of the shard layer. Revisit if a real NIC's queue count doesn't line up with shard count.
-8. **Engine micro-work**: smallest lever left. Cache misses already 0.02/order.
+8. **Engine micro-work**: checked, see section above. No lever found, branch misses data-dependent not structural. Parked.
+9. **Real ITCH parsing against an actual NASDAQ ITCH file**: done, see section above. Decoded 4.37M real messages (5.7-5.8 ns/msg), quantified `itch_wire.h`'s narrowing loss against real data (~5% symbols truncate, ~1.3% prices overflow). Remaining: real order-flow reconstruction into the live engine, closer to item 10's scope than a decode check.
+10. **A running exchange process**: done, see section above. `gateway.cpp` + `gateway_wire.h`, TCP order-entry, 4 demo symbols, liveness-tested (`gateway_smoketest.cpp`, 8/8 checks), clean SIGINT shutdown. Remaining: execution reports carry no order id (engine limitation, not gateway), no real symbol-universe config, no persistence across restarts.
+11. **More order types**: market, IOC/FOK, replace. `cancel()`'s zero-out-only design has no path for these, same as item 4's ITCH note.
+12. **Market data output**: repo only consumes a feed, never publishes one. Snapshot + incremental publish would need a new module.
+13. **CI + sanitizer builds**: done, see section above. `.github/workflows/ci.yml`: Release build (every target) + `test`, and a separate Debug+ASan+UBSan build + `test`/`score`. Removed Boost entirely along the way (was barely used) and fixed 2 real `CMakeLists.txt` bugs found while wiring this up (rejected `cmake_minimum_required`, `CMAKE_BUILD_TYPE` override that made `-DCMAKE_BUILD_TYPE=Debug` a no-op). Remaining: no cross-platform (macOS/Windows) target, not attempted.
+14. **Durability (WAL)**: done, see section above. `wal.h` + `gateway.cpp` group-commit integration, crash-recovery tested (`kill -9` mid-run, restart, replay, new order crosses against the recovered one), throughput isolated (`bench_wal.cpp`: 0.64 M/s unbatched vs 112.56 M/s at batch=256). 1 of 5 "basic production" gaps identified when comparing against ranjan2829/CppTrader/LiquidBook-class numbers (durability, pre-trade risk checks, gateway authentication, real order types [item 11], market data publishing [item 12]) — the only one built so far. Remaining: no snapshot/compaction (log grows unbounded, replay capped at `kMaxNumOrders`/symbol), no replicated log (local `fdatasync` only, single point of failure), recovered orders have no live-session owner and are permanently uncancellable through the client protocol.
+15. **Pre-trade risk checks + sustained-load harness**: done, see section above. Price collar, max order size, max notional, position limit (resting-exposure approximation) — all 4 verified firing. `bench_gateway_load.cpp`: windowed multi-connection TCP load client, 88.7K orders/s sustained (WAL sync=1, real risk checks) vs 104.1K (sync=0, matched duration/connections) — durability's real-load cost (~14.8%) much smaller than the isolated WAL benchmark's worst case suggested. Found and fixed a real harness bug (unwindowed client made the gateway unresponsive to SIGINT for 10+ seconds, root cause: `Session::openOrders` growing unboundedly for filled-but-uncancelled orders, same order-id gap as item 10). Bigger finding, also fixed: the original fixed arena (`kMaxNumOrders`=101000/symbol) exhausted in ~10s under sustained multi-symbol load with no reset mechanism — raised to 2,000,000/symbol (item 16). Self-trade prevention named as a gap, not built: needs a pre-match engine hook that doesn't exist. Remaining of the 5: gateway authentication, real order types (item 11), market data publishing (item 12).
+16. **Arena cap raised, 101,000 -> 2,000,000/symbol**: done, see item 15's section above. Deferral, not a fix: still no snapshot/compaction (item 14's limitation), just moves the wall from ~10s to ~197s of runway at the measured real-load rate. Memory cost measured (`sizeof(OrderBook)`): 2.66MB -> 33.05MB/book, ~132MB for gateway.cpp's 4 symbols. `test`/`score` confirmed unaffected (arena's unused tail never faults in). Real fix (slot reuse via a free list) needs an order id in `t_execution` plus generation bits in `t_orderid` — an engine change touching the hot path and `score`'s comparability, not attempted.
