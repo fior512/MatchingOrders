@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,24 @@
 #include <unistd.h>
 
 namespace cputopo {
+
+/* CPU-level spin-wait hint (x86 PAUSE), not std::this_thread::yield().
+   yield() is a real syscall (sched_yield()) - measured under
+   gateway.cpp's real TCP load (strace -c): 22-23% of total syscall time,
+   ~400K calls in a 3s run, from shard.h's worker idling between sparse
+   order arrivals (bench_sharded's saturated-replay mode rarely hits this
+   path, since its lane is always full; a live gateway's bursty, sparse
+   traffic hits it constantly). PAUSE stays in userspace - no kernel
+   entry, hyperthread-friendly (signals the sibling thread this core is
+   spin-waiting), the standard idiom lock-free queues (moodycamel, Folly)
+   use for a busy-poll loop instead of yielding every iteration. */
+inline void spin_pause() {
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#else
+  std::this_thread::yield();
+#endif
+}
 
 /* Pin the calling thread to one logical cpu. No-op if cpu < 0 (used
    throughout as the "let the scheduler decide" sentinel when pick_cpus()

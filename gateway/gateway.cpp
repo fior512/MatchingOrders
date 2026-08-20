@@ -74,6 +74,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "cpu_topology.h"
 #include "gateway_wire.h"
 #include "shard.h"
 #include "spsc_queue.h"
@@ -85,7 +86,7 @@ constexpr const char* kSymbols[] = {"AAPL", "MSFT", "GOOG", "AMZN"};
 constexpr int kNumSymbols = 4;
 constexpr int kMaxEvents = 64;
 constexpr int kEpollTimeoutMs = 5;
-constexpr int kMaxDrainPerLoop = 512;
+constexpr int kMaxDrainPerLoop = 8192;
 constexpr size_t kWalPreallocateBytes = 256ull * 1024 * 1024;
 
 // Risk-check constants. Fixed here, not configurable: proving the checks
@@ -109,7 +110,14 @@ struct ExecReport {
   uint16_t price = 0;
   uint32_t size = 0;
 };
-SpscQueue<ExecReport, 4096> gOutbound;
+// Capacity 65536 (was 4096): profiling under bench_gateway_load found
+// execution()'s producer-side spin-yield (below) accounting for 22.7% of
+// total syscall time, ~5.9 sched_yield() calls per execution report
+// delivered - the matching thread outruns the gateway thread's
+// epoll-paced drain cadence often enough to fill a 4096-deep queue in
+// bursts. Raising capacity gives the drain side more slack to catch up
+// without the producer ever blocking on it.
+SpscQueue<ExecReport, 65536> gOutbound;
 
 Field makeSymbolField(const char* s) {
   Field f;
@@ -533,7 +541,7 @@ void execution(t_execution exec) {
   rep.side = exec.side;
   rep.price = exec.price;
   rep.size = exec.size;
-  while (!gOutbound.push(rep)) std::this_thread::yield();
+  while (!gOutbound.push(rep)) cputopo::spin_pause();
 }
 
 int main(int argc, char** argv) {
