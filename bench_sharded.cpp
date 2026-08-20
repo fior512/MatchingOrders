@@ -146,6 +146,7 @@ void runProducer(OB::ShardedExchange& exch, const std::vector<uint32_t>& mySymbo
                   size_t n, int replays, bool perDestination, int cpu,
                   const std::atomic<bool>& go) {
   cputopo::pin_this_thread(cpu);
+  cputopo::maybe_set_realtime();
   while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
   for (int r = 0; r < replays; ++r) {
     if (perDestination) feedOncePerDestination(exch, mySymbols, n);

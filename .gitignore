@@ -1,3 +1,7 @@
 test
 score
 bin/
+build/
+build-asan/
+testdata/
+*.wal

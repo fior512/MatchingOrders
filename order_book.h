@@ -1,6 +1,5 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
 #include <cstdint>
 
 #include "types.h"
@@ -34,9 +33,11 @@ namespace OB {
 // zero-init before OrderBook() runs, same as the old class-static arrays.
 // Instances shard.h builds have automatic/dynamic storage instead, so the
 // constructor zeroes them explicitly.
-class OrderBook : public boost::noncopyable {
+class OrderBook {
  public:
   OrderBook();
+  OrderBook(const OrderBook&) = delete;
+  OrderBook& operator=(const OrderBook&) = delete;
 
   static OrderBook& get();
 
