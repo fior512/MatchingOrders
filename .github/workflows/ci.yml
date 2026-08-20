@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  release:
+    # Builds every target (compile-checks the whole tree, gateway/bench
+    # binaries included) and runs the correctness harness (test) - the one
+    # binary with a real execution() and known-correct expected output.
+    # Deliberately not running bench_sharded/bench_ingest_rx/bench_pipeline/
+    # bench_itch_real here: they're flaky by construction on a shared
+    # runner (bench_sharded alone swings 400-891 M/s run to run on a quiet
+    # dedicated box, see PERFORMANCE.md's RLIMIT_RTPRIO section; the RX
+    # benches depend on loopback timing and drop counters; bench_itch_real
+    # needs testdata/, gitignored, not present in CI).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake -G Ninja -B build
+      - name: Build everything
+        run: cmake --build build
+      - name: Run correctness harness
+        run: ./build/test
+
+  sanitizers:
+    # Debug + ASan + UBSan, LTO off (CMakeLists.txt: sanitizers and LTO
+    # don't mix). Different binary shape from the Release build above -
+    # this validates correctness, not the benchmarked numbers.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake -G Ninja -B build-asan -DCMAKE_BUILD_TYPE=Debug
+      - name: Build test + score
+        run: cmake --build build-asan --target test --target score
+      - name: Run correctness harness under ASan/UBSan
+        run: ./build-asan/test
+      - name: Smoke-run score under ASan/UBSan
+        # Not a real score (sanitizer overhead inflates it 3-4x, see
+        # PERFORMANCE.md), just confirms the real execution()/SPSC path
+        # is sanitizer-clean under actual concurrent producer/consumer use.
+        run: timeout 60 ./build-asan/score

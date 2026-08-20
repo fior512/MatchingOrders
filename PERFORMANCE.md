@@ -3,6 +3,8 @@
 
 Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4
 
+Source moved into module folders (`engine/`, `harness/`, `sharding/`, `ingest/`, `gateway/`, `wal/`, `dpdk/`) after most of this log was written — filenames below (`bench_ingest.cpp`, `shard.h`, etc.) are as they were at the time, not current paths. Current layout + how to run everything: [BENCH.md](BENCH.md).
+
 ## Methodology
 
 Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. No `isolcpus`/`nohz_full`. Absolutes swing 10-20% run to run. Ratios stable, trust those.
@@ -353,6 +355,53 @@ Confirms the ceiling: at 1 msg/datagram, combined cost (~2.1-2.6 μs/order) is ~
 
 DPDK stays unbuilt on this box: needs hugepage reservation, root, `vfio-pci` NIC rebind. `RLIMIT_MEMLOCK` itself is no longer part of the blocker — unlimited since item 1's reboot (see RLIMIT_RTPRIO section below) — but hugepage-pool reservation, root, and the NIC rebind still are.
 
+**Update: unblocked.** This box turned out to have a second NIC (`enp10s0u2u4`, USB-attached, RTL-chipset via a USB-to-Ethernet adapter) in addition to the onboard `eno1` (Realtek RTL8125 2.5GbE, PCI `0000:08:00.0`). Moving the box's default route onto the USB NIC (confirmed with a real download test, 0% packet loss over 3x `ping -I` checks) freed `eno1` to be dedicated to DPDK without cutting this box's own network — the actual blocker was "only one NIC," not IOMMU or hugepages, which were both fine once checked:
+
+- IOMMU: already active by default on this AMD platform, 31 groups present under `/sys/kernel/iommu_groups/`, no kernel cmdline flag needed.
+- RTL8125 chipset support: covered by DPDK's `r8169` PMD (RTL8168/8125/8126/8127), confirmed against [DPDK's own docs](https://doc.dpdk.org/guides/nics/r8169.html) before touching hardware.
+- Root + hugepages: expected, not really a "blocker," just needs `sudo` each session (this is a desktop, no passwordless sudo, by design).
+
+Steps taken, in order (`eno1` = `0000:08:00.0`):
+
+```bash
+sudo pacman -S dpdk                        # installs dpdk-devbind.py, testpmd, headers, libdpdk.pc
+sudo modprobe vfio-pci
+echo 4 | sudo tee /sys/devices/system/node/node0/hugepages/hugepages-1048576kB/nr_hugepages
+sudo mkdir -p /mnt/huge
+sudo mount -t hugetlbfs -o pagesize=1G nodev /mnt/huge
+sudo ip link set eno1 down                 # dpdk-devbind.py refuses to rebind a route-active iface
+sudo dpdk-devbind.py -b vfio-pci 0000:08:00.0
+```
+
+Verified with `dpdk-testpmd -l 0-1 -n 4 -a 0000:08:00.0 -- -i`: port 0 came up with `eno1`'s real MAC (`58:11:22:BB:FC:8E`), `start`/`show port stats all` showed 131-136 real RX packets (LAN background broadcast/ARP, not injected traffic — but proof the port receives real frames under DPDK, not just opens). Revert path, confirmed but not yet needed: `dpdk-devbind.py -b r8169 0000:08:00.0 && ip link set eno1 up`.
+
+**`bench_dpdk_rx.cpp`, this repo's own DPDK RX bench**, added: same decode (`itch::Decoder`, `itch_wire.h`) and measurement shape (fixed warmup, fixed window, ns/order) as `bench_ingest_rx.cpp`, `rte_eth_rx_burst()` in place of `recvmmsg`/loopback UDP. Frames are raw Ethernet (no IP/UDP), tagged `EtherType 0x88b5` (IEEE 802 "Local Experimental Ethertype 1," never assigned to a real protocol) so the bench can ignore real LAN traffic reaching the same NIC instead of misparsing it. Built only when `libdpdk` is found via `pkg-config` (Arch's `dpdk` package ships `.so` only, no `.a` — the plain, non-`--static` `pkg-config --libs libdpdk` output is what's linked; the `--static` variant lists libraries that don't exist as `.a` files on this distro and fails at link time).
+
+Smoke-tested against the live `vfio-pci`-bound `eno1`: port opens, RX loop runs clean, reports `orders decoded: 0 - no traffic received` — correct, since no sender exists yet. **Needs an external traffic source to produce a real throughput number**: `bench_dpdk_rx.cpp` only receives, and DPDK-owned `eno1` is invisible to this box's own kernel network stack, so nothing on this box can send packets out through it anymore. `tools/itch_traffic_gen.py` (stdlib-only, `AF_PACKET` raw socket, no scapy dependency) is the companion sender — run from a **different** machine on the same L2 segment (same switch/router), addressed to `eno1`'s MAC, tagged the same `EtherType 0x88b5`:
+
+```bash
+sudo python3 tools/itch_traffic_gen.py --iface <sender's own NIC> \
+    --dst-mac 58:11:22:bb:fc:8e --duration 5 --msgs-per-frame 32
+```
+
+**Measured, real 2nd machine, real number**: a homelab box (Ubuntu Server, separate physical host, `eth0`, same switch as this box) ran `itch_traffic_gen.py` for 5s (`--msgs-per-frame 32`), sending 636,691 frames / 20,374,112 orders total. `bench_dpdk_rx` originally used a fixed 500ms-warmup timer, which meant the receiver's clock and the sender's launch had to be hand-timed within its window across 2 separate machines/terminals — this failed twice in practice (processes finished 100% sequentially, 0 overlap, 0 orders both times). Fixed: `bench_dpdk_rx.cpp` now waits (up to 60s) for the *first* tagged frame to actually arrive before starting its own warmup/measure clock, removing the need to hand-sync 2 machines at all — start the receiver, then run the sender any time after, in either order.
+
+Result, with that fix: **48,370 tagged frames, 1,547,840 orders decoded, 2000ms measurement window → 1292.1 ns/order, 0.77 M orders/s.**
+
+Read this honestly, not as DPDK's ceiling: this number is bottlenecked by 2 things outside DPDK itself, not by `bench_dpdk_rx`'s own RX path:
+- The link negotiated at 1000 Mb/s (confirmed via `ethtool` on `eno1` earlier in this doc), not RTL8125's full 2.5GbE — a hard physical ceiling regardless of software.
+- `itch_traffic_gen.py` is single-threaded Python over `AF_PACKET`, itself only capable of ~127k frames/s (636,691 frames / 5s) — well under what a real line-rate/multi-core generator would push, so the receiver was never actually pressure-tested against DPDK's real ceiling, only against what this specific sender could produce.
+
+So: DPDK's RX path is confirmed live end-to-end with a real 2nd machine, not a synthetic in-process loop — that was the open question. The 0.77 M orders/s number is real but sender/link-bound, not comparable to `bench_ingest_rx`'s 12-14 M orders/s loopback-UDP number (different bottleneck entirely, not an apples-to-apples RX-path comparison). Getting a number that actually stresses DPDK's own ceiling would need a faster sender (multi-threaded, a 2nd DPDK TX app, or real pktgen hardware) and a faster link (2.5GbE end to end) — both out of scope for this box today, noted as still open.
+
+### `bench_dpdk_ring.cpp`: DPDK's own software-path cost, no NIC, no network
+
+This box's home network turned out to be too flaky to lean on for iterative benchmarking (SSH resets mid-handshake, 2 sequential-not-overlapping runs before the wait-for-first-frame fix above). `bench_dpdk_ring.cpp` sidesteps the network entirely: DPDK's `net_ring` vdev creates a self-looping virtual port (TX reappears as RX on the same port), all in-process, no NIC, no PCIe DMA, no root, no hugepages (`--no-pci --no-huge --in-memory`). Answers a different question than `bench_dpdk_rx`: not "what does the network+NIC cost," but "what does DPDK's own mbuf/ring/ethdev API cost, best case." Run: `./build/bench_dpdk_ring`, no args, no sudo.
+
+**First attempt was badly unstable**: producer/consumer as plain `std::thread`, run-to-run results swung from ~300 ns/order to ~210,000 ns/order — a 600x spread, not normal variance. Root cause: DPDK mempool caching is keyed per-lcore; a plain `std::thread` isn't a registered EAL lcore, so its `rte_pktmbuf_alloc`/`free` calls fall onto an unregistered/slower path instead of getting a per-core cache slot. **Fixed** by launching both threads through `rte_eal_remote_launch` onto real EAL worker lcores (`-l 0-2`: lcore 0 main/orchestration, lcores 1-2 as producer/consumer) instead of `std::thread` — the standard DPDK multi-threading pattern, not a workaround.
+
+Result, 5 repeated runs after the fix, all stable: **333.84, 342.79, 345.15, 352.25, 346.47 M orders/s** (2.8-3.0 ns/order). Tight spread, no bimodal behavior. Genuinely fast — same order of magnitude as this repo's own matching-engine ceiling (`bench_engine`, 298-574 M/s), meaning DPDK's own API overhead is not a bottleneck; whatever ceiling `bench_dpdk_rx`'s real-NIC number hits is downstream of DPDK itself (link speed, real PCIe/DMA cost, or the sender), not DPDK's software path.
+
 ## End-to-end pipeline, wired and measured
 
 Built `bench_pipeline.cpp`: real loopback UDP -> ITCH-modeled decode -> real matching engine (`shard.h`, 1 shard), wired together. Separate binary. 3 pinned cores: sender, RX+decode+enqueue, matching worker.
@@ -529,7 +578,7 @@ CppTrader's benchmark is the only one of the 3 projects built to consume ITCH di
 2. **Timer overhead**: done, see section above. rdtsc now default, ~20% less overhead than `clock_gettime`.
 3. **Reassess `submitBatch()` against a real caller**: done, see section above. Genuine LICM on a runtime value, survives real ingestion as long as same-symbol orders arrive grouped.
 4. **Ingestion module**: wire-protocol decode, replaces `score_feed.h`'s static array. Done: protocol picked (ITCH 5.0), decode/RX/end-to-end measured (see sections above), RX confirmed as the real ceiling (~13-14 M orders/s). Remaining: sequence-gap detection/recovery (design problem). ITCH partial-Cancel/Replace not a decode gap — `cancel()` has no partial-cancel path (item 8), engine-capability question not ingestion.
-5. **DPDK module**: kernel-bypass RX, RSS fan-out. Gap confirmed (~13-14 M orders/s RX ceiling vs 298-348 M/s matching, over an order of magnitude). Unbuilt: needs hugepage reservation, root, `vfio-pci` NIC rebind. `RLIMIT_MEMLOCK` no longer part of it (item 1, unlimited since the reboot). Re-checked live when picked as next step: `eno1` is this box's only NIC, no spare device, `vfio-pci` rebind would drop this box's own network mid-session, no passwordless sudo. Declined for this box, same reasoning as item 1. Still open for any box with a spare NIC.
+5. **DPDK module**: kernel-bypass RX, RSS fan-out. Gap confirmed (~13-14 M orders/s RX ceiling vs 298-348 M/s matching, over an order of magnitude). Was declined for this box (only 1 NIC found at the time) — **unblocked once a 2nd NIC (USB-attached) was found and given the default route**, see "DPDK: not the fix for the pipeline ceiling" above. `eno1` bound to `vfio-pci`, verified live under `dpdk-testpmd`. `bench_dpdk_rx.cpp` built, and measured against a real 2nd machine (homelab, `itch_traffic_gen.py`): 0.77 M orders/s, 1292 ns/order — sender/1GbE-link-bound, not DPDK's own ceiling, see "DPDK: not the fix..." above for the full caveat. `bench_dpdk_ring.cpp` added (net_ring vdev, no NIC/network, in-process): 333-352 M orders/s, same order of magnitude as `bench_engine`'s matching-only ceiling — confirms DPDK's own API overhead isn't the bottleneck in the real-NIC number.
 17. **Comparators run locally, not just cited**: done, see "Comparators: CppTrader and liquibook, measured not cited" above. Both built from source (liquibook: no CMake needed, no ACE dependency in the actually-used code; CppTrader: `gil`'s dependency tree walked and cloned manually, 7 repos, 2 levels deep). CppTrader's `matching_engine`/`market_manager[_optimized[_aggressive]]` run against the exact same real NASDAQ ITCH file this repo's own `bench_itch_real` uses. liquibook's `pt_order_book` run against its own synthetic feed (no ITCH decoder in that project). Matching-only vs matching-only (this repo's `bench_engine` vs liquibook): ~170-330x. Real-file decode+match (CppTrader `matching_engine`, no network) vs this repo's real-file RX+decode+match (`bench_pipeline`, real UDP): same band, ~15 M/s both, despite this repo paying a network hop CppTrader's number doesn't. Remaining: no single binary in this repo does decode+match+market-data-callbacks together the way CppTrader's does, so that specific 3-way combination was never summed into one number.
 6. **Multi-VM sharding**: 1 `ShardedExchange`/VM, disjoint symbols, trades SPSC hop for network hop. Only worth it past single-host core count.
 7. **Real MPSC queue for shard ingress**: only useful once traffic can't be presplit ahead of the shard layer. Revisit if a real NIC's queue count doesn't line up with shard count.

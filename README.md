@@ -7,7 +7,7 @@ Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Modules
 
-| module | files | status |
+| module | folder | status |
 |---|---|---|
 | order storage | 7 `std::vector` members | fixed static arrays, one arena |
 | price level head/tail | separate fields | interleaved into 1 8-byte struct |
@@ -22,7 +22,9 @@ Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 
 Old: 0.173 cache-misses/order against a 2.2 MB working set that should not miss. the cause was 7 separately heap-allocated vectors, so one FIFO hop touched 3 non-adjacent buffers (`size_`, `trader_`, `next_`) plus vector's own `_M_start` indirection.
 
-Wraps `cmake -G Ninja` + `ninja` into `build/`. No Boost dependency. Targets: `test` (correctness), `score` (official harness), `bench_engine` (engine only), `bench_sharded` (sharding scaling), `bench_ingest` (decode cost alone), `bench_ingest_rx` (RX/syscall cost, real loopback UDP), `bench_pipeline` (decode + RX + engine, wired together), `bench_itch_real` (decode a real NASDAQ ITCH file, needs `testdata/`, see PERFORMANCE.md item 9), `gateway` (standing TCP order-entry process), `gateway_smoketest` (liveness check against a running `gateway`).
+Wraps `cmake -G Ninja` + `ninja` into `build/`. No Boost dependency. `-DBENCH_NETWORK=OFF` skips every target that opens a real socket.
+
+Every target, what it measures, how to run it: [BENCH.md](BENCH.md).
 
 Sanitizer build: `cmake -G Ninja -B build-asan -DCMAKE_BUILD_TYPE=Debug && ninja -C build-asan` (ASan+UBSan, no LTO).
 
@@ -111,7 +113,7 @@ Measured, feed replicated 1x/shard so shard count is the only variable:
 
 ## Ingestion pipeline
 
-`itch_wire.h`: ITCH-5.0-modeled binary protocol (type-tagged messages, big-endian fields, stock-locate indirection), sized to this engine's own field widths, not real ITCH's wider price/symbol fields. `bench_ingest.cpp`/`bench_ingest_rx.cpp`/`bench_pipeline.cpp` measure decode alone, RX+decode over real loopback UDP, and the full pipeline (RX -> decode -> live engine) wired together.
+`ingest/itch_wire.h`: ITCH-5.0-modeled binary protocol (type-tagged messages, big-endian fields, stock-locate indirection), sized to this engine's own field widths, not real ITCH's wider price/symbol fields. `bench_ingest`/`bench_ingest_rx`/`bench_pipeline` measure decode alone, RX+decode over real loopback UDP, and the full pipeline (RX -> decode -> live engine) wired together.
 
 | stage | measured as | throughput |
 |---|---|---|
