@@ -6,16 +6,16 @@ Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Modules
 
-| module | files | status |
+| module | folder | status |
 |---|---|---|
-| engine | `order_book.h/.cpp`, `engine.cpp`, `types.h`, `constants.h` | done |
-| harness | `score.cpp`, `spsc_queue.h`, `cpu_topology.h` | done |
-| sharding | `shard.h`, `bench_sharded.cpp` | done |
-| ingestion | `itch_wire.h`, `bench_ingest.cpp`, `bench_ingest_rx.cpp`, `bench_pipeline.cpp` | decode/RX/end-to-end measured, no real NIC module |
-| ingestion, ground truth | `itch_real.h`, `bench_itch_real.cpp` | checked against a real NASDAQ ITCH file, narrowing loss quantified |
-| exchange process | `gateway.cpp`, `gateway_wire.h`, `gateway_smoketest.cpp` | standing TCP order-entry gateway, liveness-tested (8/8 checks) |
+| engine | `engine/` | done |
+| harness | `harness/` | done |
+| sharding | `sharding/` | done |
+| ingestion | `ingest/` | decode/RX/end-to-end measured, no real NIC module |
+| exchange process | `gateway/` | standing TCP order-entry gateway, liveness-tested (8/8 checks) |
+| durability | `wal/` | group-commit WAL, crash-recovery tested |
+| DPDK | `dpdk/`, `tools/itch_traffic_gen.py` | real NIC: 0.77 M orders/s (sender/link-bound); in-process (`net_ring`): 333-352 M orders/s |
 | CI | `.github/workflows/ci.yml` | Release build + sanitizer (ASan/UBSan) build, both run `test` |
-| DPDK | `bench_dpdk_rx.cpp` (real NIC), `bench_dpdk_ring.cpp` (in-process, no NIC/network), `tools/itch_traffic_gen.py` | real NIC: 0.77 M orders/s (sender/link-bound); in-process: 333-352 M orders/s, see PERFORMANCE.md |
 
 ## Build
 
@@ -23,7 +23,9 @@ Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 make
 ```
 
-Wraps `cmake -G Ninja` + `ninja` into `build/`. No Boost dependency. Targets: `test` (correctness), `score` (official harness), `bench_engine` (engine only), `bench_sharded` (sharding scaling), `bench_ingest` (decode cost alone), `bench_ingest_rx` (RX/syscall cost, real loopback UDP), `bench_pipeline` (decode + RX + engine, wired together), `bench_itch_real` (decode a real NASDAQ ITCH file, needs `testdata/`, see PERFORMANCE.md item 9), `gateway` (standing TCP order-entry process), `gateway_smoketest` (liveness check against a running `gateway`).
+Wraps `cmake -G Ninja` + `ninja` into `build/`. No Boost dependency. `-DBENCH_NETWORK=OFF` skips every target that opens a real socket.
+
+Every target, what it measures, how to run it: [BENCH.md](BENCH.md).
 
 Sanitizer build: `cmake -G Ninja -B build-asan -DCMAKE_BUILD_TYPE=Debug && ninja -C build-asan` (ASan+UBSan, no LTO).
 
@@ -61,7 +63,7 @@ Matching-only, this repo's fixed-arena/no-allocation design is ~170-330x liquibo
 
 ## Ingestion pipeline
 
-`itch_wire.h`: ITCH-5.0-modeled binary protocol (type-tagged messages, big-endian fields, stock-locate indirection), sized to this engine's own field widths, not real ITCH's wider price/symbol fields. `bench_ingest.cpp`/`bench_ingest_rx.cpp`/`bench_pipeline.cpp` measure decode alone, RX+decode over real loopback UDP, and the full pipeline (RX -> decode -> live engine) wired together.
+`ingest/itch_wire.h`: ITCH-5.0-modeled binary protocol (type-tagged messages, big-endian fields, stock-locate indirection), sized to this engine's own field widths, not real ITCH's wider price/symbol fields. `bench_ingest`/`bench_ingest_rx`/`bench_pipeline` measure decode alone, RX+decode over real loopback UDP, and the full pipeline (RX -> decode -> live engine) wired together.
 
 | stage | measured as | throughput |
 |---|---|---|
