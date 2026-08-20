@@ -35,6 +35,19 @@ inline void pin_this_thread(int cpu) {
   pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
 }
 
+/* Opt-in SCHED_FIFO for the calling thread, priority 50 (mid-range: leaves
+   headroom above and below for anything else that might need FIFO on this
+   box). Gated by QC_RT=1: SCHED_FIFO threads that spin (every shard worker
+   and producer here does) can starve the rest of the box if left on by
+   default, and requires RLIMIT_RTPRIO > 0 (see PERFORMANCE.md item 1). */
+inline void maybe_set_realtime() {
+  const char* rt = getenv("QC_RT");
+  if (rt == nullptr || atoi(rt) != 1) return;
+  sched_param sp{};
+  sp.sched_priority = 50;
+  pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+}
+
 /* Total device-interrupt count per logical CPU, from /proc/interrupts.
    Timer/IPI rows (LOC, RES, CAL, TLB, ...) have non-numeric ids and are
    skipped: they follow the workload rather than pinning it down. */
