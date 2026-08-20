@@ -14,7 +14,7 @@ Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 | ingestion | `ingest/` | decode/RX/end-to-end measured, no real NIC module |
 | exchange process | `gateway/` | standing TCP order-entry gateway, liveness-tested (8/8 checks) |
 | durability | `wal/` | group-commit WAL, crash-recovery tested |
-| DPDK | `dpdk/`, `tools/itch_traffic_gen.py` | real NIC: 0.77 M orders/s (sender/link-bound); in-process (`net_ring`): 333-352 M orders/s |
+| DPDK | `dpdk/`, `tools/itch_traffic_gen.py` | real NIC: 0.77 M orders/s (sender/link-bound); in-process (`net_ring`, burst-of-32): 510-514 M orders/s |
 | CI | `.github/workflows/ci.yml` | Release build + sanitizer (ASan/UBSan) build, both run `test` |
 
 ## Build
