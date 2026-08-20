@@ -57,10 +57,10 @@ using cputopo::pick_cpu;
 // ~72 ns. Two fifths of the reported mean is the act of measuring.
 //
 // calibrate_timer_ns() measures that cost so the report can state it
-// instead of hiding it. QC_TIMER=tsc switches the brackets to rdtsc
-// (~6.5 ns/call), less observer effect, but it changes what the number
-// means, so clock_gettime stays default and both get reported.
-static bool g_use_tsc = false;
+// instead of hiding it. rdtsc (~6.5 ns/call) is the default bracket,
+// less observer effect than clock_gettime; QC_TIMER=gettime switches
+// back for comparison. Either way the overhead is reported, not hidden.
+static bool g_use_tsc = true;
 static double g_tsc_ns_per_tick = 0.0;
 static double g_timer_overhead_ns = 0.0;
 
@@ -319,7 +319,7 @@ int main() {
   // the core the measurement actually runs on.
   {
     const char* timer = getenv("QC_TIMER");
-    g_use_tsc = (timer != nullptr && strcmp(timer, "tsc") == 0);
+    g_use_tsc = (timer == nullptr || strcmp(timer, "gettime") != 0);
     if (g_use_tsc) {
       calibrate_tsc();
       const uint64_t a = rdtsc_now();

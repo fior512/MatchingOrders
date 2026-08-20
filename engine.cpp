@@ -69,8 +69,6 @@
 #include <iostream>
 #include "engine.h"
 #include "order_book.h"
-#include <boost/intrusive/slist.hpp>
-#include <boost/intrusive/list.hpp>
 
 void init() { OB::OrderBook::get().initialize(); }
 

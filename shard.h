@@ -183,6 +183,7 @@ class Shard {
   void run() {
 #ifndef __MACH__
     cputopo::pin_this_thread(cpu_);
+    cputopo::maybe_set_realtime();
 #endif
     t_currentShard = this;
     Command buf[kBatchSize];
