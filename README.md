@@ -15,7 +15,7 @@ Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 | ingestion, ground truth | `itch_real.h`, `bench_itch_real.cpp` | checked against a real NASDAQ ITCH file, narrowing loss quantified |
 | exchange process | `gateway.cpp`, `gateway_wire.h`, `gateway_smoketest.cpp` | standing TCP order-entry gateway, liveness-tested (8/8 checks) |
 | CI | `.github/workflows/ci.yml` | Release build + sanitizer (ASan/UBSan) build, both run `test` |
-| DPDK | none | TODO, needs hugepage reservation/root/`vfio-pci`, blocked on this box |
+| DPDK | `bench_dpdk_rx.cpp`, `tools/itch_traffic_gen.py` | real NIC RX measured against a 2nd machine: 0.77 M orders/s, sender/link-bound not DPDK-bound, see PERFORMANCE.md |
 
 ## Build
 
