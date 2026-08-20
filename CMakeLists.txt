@@ -73,6 +73,9 @@ if(PkgConfig_FOUND)
                    ERROR_QUIET)
 endif()
 set(BENCH_DPDK_RX_SRCS bench_dpdk_rx.cpp)
+# DPDK software-path cost, no NIC/network: net_ring vdev, self-looping
+# port, in-process only. Runs unprivileged, no hugepages/root needed.
+set(BENCH_DPDK_RING_SRCS bench_dpdk_ring.cpp)
 
 add_executable(test ${TEST_SRCS})
 add_executable(score ${SCORE_SRCS})
@@ -101,6 +104,10 @@ if(DPDK_LIBS)
   # object file on the link line - required here since they're .so
   # symbols the linker must resolve against, not flags.
   target_link_libraries(bench_dpdk_rx PRIVATE ${DPDK_LIBS_LIST})
+
+  add_executable(bench_dpdk_ring ${BENCH_DPDK_RING_SRCS})
+  target_compile_options(bench_dpdk_ring PRIVATE ${DPDK_CFLAGS_LIST})
+  target_link_libraries(bench_dpdk_ring PRIVATE ${DPDK_LIBS_LIST} pthread)
 else()
-  message(STATUS "libdpdk not found via pkg-config, skipping bench_dpdk_rx")
+  message(STATUS "libdpdk not found via pkg-config, skipping bench_dpdk_rx and bench_dpdk_ring")
 endif()
