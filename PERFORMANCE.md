@@ -2,6 +2,8 @@
 
 Lab notebook. Every experiment, result, rejection. README.md is current-state only.
 
+Source moved into module folders (`engine/`, `harness/`, `sharding/`, `ingest/`, `gateway/`, `wal/`, `dpdk/`) after most of this log was written — filenames below (`bench_ingest.cpp`, `shard.h`, etc.) are as they were at the time, not current paths. Current layout + how to run everything: [BENCH.md](BENCH.md).
+
 ## Methodology
 
 Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. No `isolcpus`/`nohz_full`. Absolutes swing 10-20% run to run. Ratios stable, trust those.
