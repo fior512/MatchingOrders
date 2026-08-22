@@ -37,7 +37,7 @@ Cycles fall faster than instructions, IPC rises: memory-stall removal, not code 
 
 | tried | why | result | kept |
 |---|---|---|---|
-| 1 `OrderEntry{size, next, trader}` struct array replacing 3 separate arrays | same principle as `Level`'s head/tail merge, all 3 fields read together per id in the match loop | instructions/order 33.11 to 35.08, cache-miss/order 0.007 to 0.025 to 0.031, worse on both. `./build/test` still 14/14, correctness unaffected | no, reverted |
+| 1 `OrderEntry{size, next, trader}` struct array replacing 3 separate arrays | same principle as `Level`'s head/tail merge, all 3 fields read together per id in the match loop | instructions/order 33.11 to 35.08 (deterministic, every run, not noise), cache-miss/order 0.007-0.009 to 0.021-0.024, worse on both. Re-measured under `watchcub`-tuned fixed clocks, background apps closed: same conclusion, tighter numbers. `./build/test` still 14/14, correctness unaffected | no, reverted |
 
 Why it lost: this feed's FIFO chains land on near-sequential order ids (ids increment on submit, chained within a price level in submit order). The old 4-byte-per-field arrays pack 16 entries per 64-byte cache line, so a near-sequential `next` walk gets long free runs from the hardware prefetcher. The interleaved 12-byte struct packs only 5.33 entries per line, a real loss for this access pattern, not a gain. `Level`'s merge still wins: head/tail have no such sequential-array-scan alternative, they are always a random-access single-record lookup by price.
 
@@ -297,9 +297,10 @@ Read `order_book.cpp` end to end for item 8 candidates. Already tight: arena-bas
 | tried | why | result | kept |
 |---|---|---|---|
 | `__builtin_expect(sz < orderSize, 1)` on the fill-vs-consume branch | biases codegen toward "book entry gets fully consumed" as the common path | sequential batch testing (10 baseline runs, then 10 hinted runs) showed cycles/order 19.1 to 15.4, looked like a 19% win | no, false positive |
-| same hint, re-measured interleaved (this repo's own A/B discipline: alternate binaries, not sequential batches) | rule out thermal/scheduler drift before trusting a number | 11 interleaved pairs: baseline avg 17.65, hinted avg 16.00, but per-sample range 9.8-22.0 on both sides, gap smaller than the noise band. `instructions/order` (not scheduler-noise-sensitive) unchanged: 33.11 vs 33.12 | no, reverted |
+| same hint, re-measured interleaved (this repo's own A/B discipline: alternate binaries, not sequential batches) | rule out thermal/scheduler drift before trusting a number | 11 interleaved pairs, background apps still open: baseline avg 17.65, hinted avg 16.00, but per-sample range 9.8-22.0 on both sides, gap smaller than the noise band | no, false positive again |
+| same hint, re-measured interleaved a 2nd time, background apps closed, `watchcub`-tuned fixed clocks | isolate the machine-noise variable directly rather than just averaging over it | 15 interleaved pairs: baseline avg 10.306, hinted avg 10.308, 0.02% apart, per-sample range tightened to 10.1-11.3 on both sides | no, reverted |
 
-The sequential-batch result would have shipped as a real win without the interleaved re-check. Confirms the earlier "data-dependent, no lever found" assessment, now with a real measured attempt behind it instead of just a read-through.
+The sequential-batch result would have shipped as a real win without the interleaved re-check. Even the first interleaved re-check still carried enough machine noise (background apps open) to leave the result ambiguous, not clearly negative. Only the noise-controlled re-run gives a clean answer: no effect, full stop. `instructions/order` stayed unchanged across every version (33.11-33.12), consistent with the conclusion all along. Confirms the earlier "data-dependent, no lever found" assessment, now with 2 real measured attempts behind it instead of just a read-through.
 
 ## Ingestion decode cost, measured ahead of the module
 
@@ -426,22 +427,22 @@ Both NICs cap at ~1/3 of negotiated speed, 0 TCP retransmits (rules out congesti
 
 | threads | taskflow | raw std::thread |
 |---|---|---|
-| 1 | 3.9 M frames/s | 3.9 M frames/s |
-| 4 | 14.9 M frames/s | 15.1 M frames/s |
-| 12 | 27.9 M frames/s | 28.8 M frames/s |
+| 1 | 3.22 M frames/s | 3.27 M frames/s |
+| 4 | 12.89 M frames/s | 13.07 M frames/s |
+| 12 | 27.74 M frames/s | 28.32 M frames/s |
 
-Tie. Expected: threads here are long-lived (run the whole test duration), not respawned per unit of work. No fork/join overhead for Taskflow's scheduler to save. Real multi-core scaling either way (~7.2x at 12 threads), but it can't move the real `bench_dpdk_rx` number. The link already saturates below a single thread's output (see link math above).
+Tie (re-measured under `watchcub`-tuned fixed clocks, background apps closed. Absolute numbers dropped from an earlier noisier same-session reading, since fixed clocks run below boost, but the tie itself holds either way). Expected: threads here are long-lived (run the whole test duration), not respawned per unit of work. No fork/join overhead for Taskflow's scheduler to save. Real multi-core scaling either way (~8.6x at 12 threads), but it can't move the real `bench_dpdk_rx` number. The link already saturates below a single thread's output (see link math above).
 
 **Where Taskflow/OpenMP actually differ from raw threads**: `ingest/parallel_decode_bench.cpp`, same-workload comparator on ITCH decode (17.8K messages, fits L1/L2. Compute-bound, not memory-bound). Here the parallel region is re-entered every rep (2000 reps):
 
 | engine | ns/order (12 threads) |
 |---|---|
-| 1 thread, no parallelism | 1.5 |
-| raw std::thread (new threads per rep) | 5.0 |
-| OpenMP (`#pragma omp parallel`/`for`) | 0.4-2.6, run-to-run |
-| Taskflow `for_each_index` | 0.9, consistent |
+| 1 thread, no parallelism | 1.80 |
+| raw std::thread (new threads per rep) | 5.20 |
+| OpenMP (`#pragma omp parallel`/`for`) | 0.29-0.38 |
+| Taskflow `for_each_index` | 0.83-0.85 |
 
-Raw std::thread is *slower than single-threaded* here. Thread creation cost dominates a workload this small. Taskflow and OpenMP both keep a persistent worker pool under the hood; that's the real difference, not scheduler cleverness. Taskflow used here via its algorithm library (`for_each_index`, own partitioner), not the executor-as-threadpool pattern the traffic sender uses. A 2nd Taskflow API surface, not the same code path twice.
+Re-measured under `watchcub`-tuned fixed clocks (background apps closed): all 4 numbers tightened up noticeably from an earlier noisier same-session reading (OpenMP had swung 0.4-2.6 run-to-run before, now a tight 0.29-0.38), same conclusion either way. Raw std::thread is *slower than single-threaded* here. Thread creation cost dominates a workload this small. Taskflow and OpenMP both keep a persistent worker pool under the hood; that's the real difference, not scheduler cleverness. Taskflow used here via its algorithm library (`for_each_index`, own partitioner), not the executor-as-threadpool pattern the traffic sender uses. A 2nd Taskflow API surface, not the same code path twice.
 
 **MPI**: not built. Real fit is the existing "Multi-VM sharding" TODO item (1 `ShardedExchange`/machine, disjoint symbols). That's inherently distributed, MPI's actual use case, unlike this box's single-host workloads above. Needs MPI installed on both machines and a stable link; the home link's ~300 Mbit/s ceiling and packet loss (measured above) make it a bad first target. Scoped, not started.
 
@@ -515,10 +516,10 @@ LPT beats hash at every shard/symbol count tried. LPT's worst == avg: determinis
 
 | placement | time (best of 5) |
 |---|---|
-| hash | 9.8-10.2 ms |
-| LPT | 4.7-5.4 ms |
+| hash | 13.8-14.2 ms |
+| LPT | 5.4-5.8 ms |
 
-**~1.9-2.1x faster**, 5/5 runs. Matches theory: 2 colliding hot symbols roughly doubles that shard's work, LPT spreads them onto 4 separate shards. `./build/test`: 14/14, `bench_sharded`: 0 mismatches. No regression.
+**~2.4-2.6x faster**, 5/5 runs, re-measured under `watchcub`-tuned fixed clocks (background apps closed, replaces a noisier same-session number). Matches theory: 2 colliding hot symbols roughly doubles that shard's work, LPT spreads them onto 4 separate shards. `./build/test`: 14/14, `bench_sharded`: 0 mismatches. No regression.
 
 ## `shard.h` idle-spin: real win found, reverted for a correctness regression
 
@@ -637,9 +638,9 @@ Throughput alone hides tail latency. `bench_gateway_load.cpp` now times every Ne
 
 | tried | why | result | kept |
 |---|---|---|---|
-| add latency tracking to `bench_gateway_load.cpp`, `gw::decode_ack()` added | throughput-only hid whether the pipeline has a long tail under load | p50 4.1-4.6ms, p90 5.9-6.5ms, p99 9.1-11.7ms, p99.9 15.5-36.3ms, p99.99 50-61ms, sync=1 vs sync=0 (3 runs, both settings) | yes |
+| add latency tracking to `bench_gateway_load.cpp`, `gw::decode_ack()` added | throughput-only hid whether the pipeline has a long tail under load | p50 4.3-4.7ms, p90 5.3-5.5ms, p99 6.9-7.5ms, p99.9 8.7-9.3ms, p99.99 10.2-11.9ms, sync=1 vs sync=0 (3 runs, both settings, re-measured under `watchcub`-tuned fixed clocks, background apps closed) | yes |
 
-Sync vs no-sync tail is close (p50 4.3ms sync=1 vs 4.6ms sync=0, p99 9.1-11.7ms either way), not the 14.8% throughput gap repeated in latency terms. Consistent with the queueing math: 8 connections x 64-order window = 512 max in-flight, at ~100K acks/s that alone predicts ~5ms of queueing delay before `fdatasync` cost even enters, and the measured p50 lands right there. The window cap, not durability, is the dominant term in this number. `./build/test` (14/14) and `gateway_smoketest` (8/8 checks) both confirmed clean after the change.
+Re-measurement tightened the tail sharply from an earlier noisier same-session reading (p99.9 was 15.5-36.3ms, p99.99 was 50-61ms). Sync vs no-sync tail is close (p50 4.7ms sync=1 vs 4.3ms sync=0, p99 6.9-7.5ms either way), not the 14.8% throughput gap repeated in latency terms. Consistent with the queueing math: 8 connections x 64-order window = 512 max in-flight, at ~100K acks/s that alone predicts ~5ms of queueing delay before `fdatasync` cost even enters, and the measured p50 lands right there. The window cap, not durability, is the dominant term in this number. `./build/test` (14/14) and `gateway_smoketest` (8/8 checks) both confirmed clean after the change.
 
 Real durability cost under real load (windowed TCP traffic, natural per-epoll-iteration batch sizes, all 4 risk checks active, arena no longer a factor) is much smaller than `bench_wal.cpp`'s isolated batch=1 number (0.64 M/s) suggested. Real traffic's natural commit batches are large enough to amortize the sync well past the pathological unbatched case. The isolated benchmark answers "what if batching were bad"; this answers what it actually costs here, without an asterisk.
 
