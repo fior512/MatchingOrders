@@ -48,11 +48,13 @@
 //     fully filled resting order still counts at its full original size
 //     until explicitly cancelled. Conservative in the safe direction
 //     (over-restrictive, never under), not precise net position.
-//   - self-trade prevention: NOT implemented. Needs a pre-match hook
-//     (does the incoming order cross a resting order from the same
-//     session) that OrderBook::limit() doesn't have - matches and returns,
-//     no pre-check callback. Real gap, needs an engine change; not
-//     half-built here.
+//   - self-trade prevention: implemented via OrderBook::setSelfTradeCheck()
+//     (order_book.h), an opt-in hook registered below, off by default for
+//     every other caller. Policy: cancel the resting order instead of
+//     matching it, same as an explicit cancel(); the incoming order keeps
+//     matching against the rest of the book. No notification path exists
+//     for the affected session (t_execution carries no order id, same gap
+//     as the position-limit approximation above) - stated, not hidden.
 
 #include <cstdint>
 
@@ -559,6 +561,14 @@ int main(int argc, char** argv) {
     fprintf(stderr, "failed to open WAL at %s: %s\n", walPath, strerror(errno));
     return 1;
   }
+
+  // Self-trade prevention: `entry.order.trader` carries the session's fd
+  // (see handleNewOrder() above), so "same trader" here means exactly
+  // "same TCP session" - the intended definition. Opt-in, off by default
+  // for every other caller (test.cpp, score.cpp, every bench_*), see
+  // OrderBook::setSelfTradeCheck()'s comment.
+  OB::OrderBook::setSelfTradeCheck(
+      [](const Field& a, const Field& b) { return a == b; });
 
   OB::ShardedExchange exch(1);
   uint32_t symbolIds[kNumSymbols];

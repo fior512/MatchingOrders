@@ -13,6 +13,7 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 | target | source | run |
 |---|---|---|
 | `test` | `harness/test.cpp` | `./build/test` (14/14 expected) |
+| `self_trade_test` | `harness/self_trade_test.cpp` | `./build/self_trade_test` (6/6 expected) |
 | `gateway_smoketest` [net] | `gateway/gateway_smoketest.cpp` | run `gateway` first, then `./build/gateway_smoketest` |
 
 ## Matching engine

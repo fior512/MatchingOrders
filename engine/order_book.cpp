@@ -55,6 +55,8 @@ OrderBook& OrderBook::get() {
   return ob;
 }
 
+OrderBook::SelfTradeCheck OrderBook::s_selfTradeCheck = nullptr;
+
 void OrderBook::resetLadder(SideLadder& ladder) {
   /* Reset only the levels dirtied by the previous run, then forget the touch
      list. This replaces a 512 KB memset with a handful of stores: the feed
@@ -110,6 +112,17 @@ t_orderid OrderBook::limit(const t_order& order) {
         Level& lvl = levels[p];
         uint32_t id = lvl.head;
         while (id != 0) {
+          /* Self-trade prevention, opt-in (s_selfTradeCheck defaults to
+             nullptr - every existing caller unaffected). Cancel the
+             resting order instead of matching it: size 0, lazy-cancelled
+             exactly like an explicit cancel(), skipped below the same way
+             (executeTrade no-ops on size 0). No notification path exists
+             for the affected session (t_execution carries no order id,
+             see gateway_wire.h's ExecutionMsg comment) - a real gap, not
+             hidden. */
+          if (s_selfTradeCheck != nullptr && s_selfTradeCheck(trader, trader_[id])) {
+            size_[id] = 0;
+          }
           const uint32_t sz = size_[id];
           if (sz < orderSize) {
             /* Book entry fully consumed by this order */
@@ -157,6 +170,10 @@ t_orderid OrderBook::limit(const t_order& order) {
         Level& lvl = levels[p];
         uint32_t id = lvl.head;
         while (id != 0) {
+          /* Self-trade prevention: see the buy-side branch's comment above. */
+          if (s_selfTradeCheck != nullptr && s_selfTradeCheck(trader, trader_[id])) {
+            size_[id] = 0;
+          }
           const uint32_t sz = size_[id];
           if (sz < orderSize) {
             /* Book entry fully consumed by this order */
