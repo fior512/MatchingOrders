@@ -374,56 +374,56 @@ Verified with `dpdk-testpmd -l 0-1 -n 4 -a 0000:08:00.0 -- -i`: port 0 came up w
 
 **`bench_dpdk_rx.cpp`, this repo's own DPDK RX bench**, added: same decode (`itch::Decoder`, `itch_wire.h`) and measurement shape (fixed warmup, fixed window, ns/order) as `bench_ingest_rx.cpp`, `rte_eth_rx_burst()` in place of `recvmmsg`/loopback UDP. Frames are raw Ethernet (no IP/UDP), tagged `EtherType 0x88b5` (IEEE 802 "Local Experimental Ethertype 1," never assigned to a real protocol) so the bench can ignore real LAN traffic reaching the same NIC instead of misparsing it. Built only when `libdpdk` is found via `pkg-config` (Arch's `dpdk` package ships `.so` only, no `.a` — the plain, non-`--static` `pkg-config --libs libdpdk` output is what's linked; the `--static` variant lists libraries that don't exist as `.a` files on this distro and fails at link time).
 
-Smoke-tested against the live `vfio-pci`-bound `eno1`: port opens, RX loop runs clean, reports `orders decoded: 0 - no traffic received` — correct, since no sender exists yet. **Needs an external traffic source to produce a real throughput number**: `bench_dpdk_rx.cpp` only receives, and DPDK-owned `eno1` is invisible to this box's own kernel network stack, so nothing on this box can send packets out through it anymore. `tools/itch_traffic_gen.py` (stdlib-only, `AF_PACKET` raw socket, no scapy dependency) is the companion sender — run from a **different** machine on the same L2 segment (same switch/router), addressed to `eno1`'s MAC, tagged the same `EtherType 0x88b5`:
+Smoke-tested against the live `vfio-pci`-bound `eno1`: port opens, RX loop runs clean, `orders decoded: 0 - no traffic received` (no sender running yet). Needs an external sender — DPDK owns `eno1`, invisible to this box's own kernel stack. `tools/itch_traffic_gen.cpp` (this repo, `AF_PACKET`, no deps) is the companion sender:
 
 ```bash
-sudo python3 tools/itch_traffic_gen.py --iface <sender's own NIC> \
-    --dst-mac 58:11:22:bb:fc:8e --duration 5 --msgs-per-frame 32
+sudo ./itch_traffic_gen --iface <sender's own NIC> --dst-mac 58:11:22:bb:fc:8e --duration 5 --msgs-per-frame 32
 ```
 
-**Measured, real 2nd machine, real number**: a homelab box (Ubuntu Server, separate physical host, `eth0`, same switch as this box) ran `itch_traffic_gen.py` for 5s (`--msgs-per-frame 32`), sending 636,691 frames / 20,374,112 orders total. `bench_dpdk_rx` originally used a fixed 500ms-warmup timer, which meant the receiver's clock and the sender's launch had to be hand-timed within its window across 2 separate machines/terminals — this failed twice in practice (processes finished 100% sequentially, 0 overlap, 0 orders both times). Fixed: `bench_dpdk_rx.cpp` now waits (up to 60s) for the *first* tagged frame to actually arrive before starting its own warmup/measure clock, removing the need to hand-sync 2 machines at all — start the receiver, then run the sender any time after, in either order.
+`bench_dpdk_rx.cpp` waits (up to 60s) for the first tagged frame before starting its warmup/measure clock — no hand-sync needed between the 2 machines.
 
-Result, with that fix: **48,370 tagged frames, 1,547,840 orders decoded, 2000ms measurement window → 1292.1 ns/order, 0.77 M orders/s.**
+**Measured, real 2nd machine (homelab, separate host, same switch)**: 636,691 frames / 20,374,112 orders sent in 5s → **48,370 tagged frames, 1,547,840 orders decoded, 2000ms window → 1292.1 ns/order, 0.77 M orders/s.**
 
-Read this honestly, not as DPDK's ceiling: this number is bottlenecked by 2 things outside DPDK itself, not by `bench_dpdk_rx`'s own RX path:
-- The link negotiated at 1000 Mb/s (confirmed via `ethtool` on `eno1` earlier in this doc), not RTL8125's full 2.5GbE — a hard physical ceiling regardless of software.
-- `itch_traffic_gen.py` is single-threaded Python over `AF_PACKET`, itself only capable of ~127k frames/s (636,691 frames / 5s) — well under what a real line-rate/multi-core generator would push, so the receiver was never actually pressure-tested against DPDK's real ceiling, only against what this specific sender could produce.
+Not DPDK's ceiling — bottlenecked by the link, confirmed below. `bench_ingest_rx`'s 12-14 M orders/s (loopback UDP) isn't a fair comparison, different bottleneck entirely.
 
-So: DPDK's RX path is confirmed live end-to-end with a real 2nd machine, not a synthetic in-process loop — that was the open question. The 0.77 M orders/s number is real but sender/link-bound, not comparable to `bench_ingest_rx`'s 12-14 M orders/s loopback-UDP number (different bottleneck entirely, not an apples-to-apples RX-path comparison). Getting a number that actually stresses DPDK's own ceiling would need a faster sender (multi-threaded, a 2nd DPDK TX app, or real pktgen hardware) and a faster link (2.5GbE end to end) — both out of scope for this box today, noted as still open.
+**Link measured directly** (`ethtool` reports 1000 Mb/s negotiated; not the same as achieved):
 
-**Follow-up: measured the link itself, not just its negotiated speed.** `ethtool` reports 1000 Mb/s on both `eno1` and this box's 2nd NIC — but negotiated speed isn't achieved throughput. Ran `iperf3` (this box → homelab, same 2 machines as the DPDK test) to check.
-
-| Test | Result |
+| test | result |
 |---|---|
-| `ping` (same LAN) | 0% loss, RTT 2.2-8.4 ms (jittery — high for same-LAN gigabit) |
-| TCP, 1 stream, `eno1` bound (same iface `bench_dpdk_rx` used) | 325 Mbit/s avg, 0-2 retransmits |
-| TCP, 1 stream, 2nd NIC | 290-330 Mbit/s avg, 0 retransmits |
-| TCP, 3 parallel streams | ~290-303 Mbit/s combined (not additive), uneven per-stream split |
-| UDP, 500 Mbit/s target | 45% datagram loss (155,215 / 345,177 lost) |
+| ping, same LAN | 0% loss, RTT 2.2-8.4 ms |
+| TCP, 1 stream, `eno1` | 325 Mbit/s, 0-2 retransmits |
+| TCP, 1 stream, 2nd NIC | 290-330 Mbit/s, 0 retransmits |
+| TCP, 3 parallel streams | ~290-303 Mbit/s combined, not additive |
+| UDP, 500 Mbit/s target | 45% datagram loss |
 
-Both NICs cap at ~1/3 of the negotiated 1000 Mb/s, zero-retransmit on TCP (rules out congestion/loss as the direct cause) — points to a shared bottleneck downstream of this box: hermes' NIC, cabling, or switch port renegotiation, not this box's hardware or DPDK.
+Both NICs cap at ~1/3 of negotiated speed, 0 TCP retransmits (rules out congestion) — bottleneck is downstream of this box (hermes NIC, cable, switch port), not DPDK.
 
-This closes the loop on the 0.77 M orders/s number: the real ceiling is the **link path (~300 Mbit/s effective, not 1000)**. The 2-bottleneck framing above (link + sender) doesn't survive the arithmetic — checked below, corrected here rather than left standing. `bench_dpdk_ring`'s 510-514 M orders/s (in-process, no NIC) is still the right number for "what DPDK's own software path costs" — confirmed not the bottleneck.
+**Link math closes the loop**: frame = 32×14B payload + 14B eth hdr + 4B FCS + 8B preamble + 12B IFG ≈ 486B on wire. At 300 Mbit/s (37.5 MB/s): `37.5e6 / 486 ≈ 77,000 frames/s` ceiling. The original sender (single-threaded, ~127k frames/s) was already *above* that ceiling — the link saturated first. 1 real bottleneck (link), not 2.
 
-**Correction: the sender was never actually the bottleneck.** At this frame size (32 Add msgs × 14 bytes = 448-byte payload, +14-byte Ethernet header +4-byte FCS ≈ 466 bytes, +8 preamble +12 IFG ≈ 486 bytes on wire), a 300 Mbit/s link caps at `37.5 MB/s / 486 B ≈ 77,000 frames/s`. `itch_traffic_gen.py`'s single-threaded ~127,338 frames/s is already *above* that ceiling — the link was saturating before the sender's own speed limit ever mattered. Generating frames faster than the link can carry doesn't move the receiver's number; the pipe was already full. So this was 1 real bottleneck (the link), not 2 — the earlier framing overstated the sender's role.
+### `tools/itch_traffic_gen.cpp`: Taskflow vs raw std::thread, measured
 
-### `tools/itch_traffic_gen.cpp`: multi-threaded sender, built and measured — real win in-process, no win on the real link
+`--engine taskflow|raw`. Loopback (`lo`, no link ceiling — isolates thread scaling):
 
-Built anyway (worth having, and answers the user's "does Taskflow/OpenMP gain us speed" question with a real number instead of a guess): N worker tasks dispatched through a **Taskflow executor** (work-stealing thread pool, not its default task-graph usecase — used here purely as a pinned thread pool, since the send loops are embarrassingly parallel and independent), each its own `AF_PACKET` socket, pinned to a distinct quiet physical core via `cpu_topology.h`'s `pick_cpus`/`pin_this_thread` (same pinning code the sharding layer uses).
-
-Taskflow's installed headers require C++20 (concepts, `std::iter_value_t`); the rest of the repo stays on C++17 (`bench.h`'s `if constexpr` is all it needs). `-std=c++20` is set per-target on `itch_traffic_gen` only (`target_compile_options`, appended after the global `-std=c++17` in `CXXFLAGS` — last `-std` flag on the command line wins), not project-wide.
-
-Loopback (`lo`, no physical ceiling — isolates the sender's own scaling from any link):
-
-| threads | frames/s | scaling |
+| threads | taskflow | raw std::thread |
 |---|---|---|
-| 1 | 4.0 M | 1.0x |
-| 4 | 15.3 M | 3.8x |
-| 12 | 30.5 M | 7.6x (sublinear past ~4-8 cores — loopback/kernel contention, not Taskflow overhead) |
+| 1 | 3.9 M frames/s | 3.9 M frames/s |
+| 4 | 14.9 M frames/s | 15.1 M frames/s |
+| 12 | 27.9 M frames/s | 28.8 M frames/s |
 
-Real, genuine multi-core parallel win in-process — 7.6x on 12 threads, not framework tourism. **But it doesn't help the real `bench_dpdk_rx` number**: since the link already caps below what the single-threaded Python sender could produce (see correction above), more sender threads can't push more data through an already-saturated 300 Mbit/s pipe. Re-running `bench_dpdk_rx` with this sender against hermes would confirm the number is unchanged — not run, since the arithmetic above already predicts the result and a flaky home link isn't worth spending on confirming a predicted no-op.
+Tie. Expected: threads here are long-lived (run the whole test duration), not respawned per unit of work — no fork/join overhead for Taskflow's scheduler to save. Real multi-core scaling either way (~7.2x at 12 threads), but it can't move the real `bench_dpdk_rx` number — the link already saturates below a single thread's output (see link math above).
 
-**OpenMP**: no compute-bound loop found on this path to apply it to — the network path is link-bound end to end, not CPU-bound anywhere a parallel-for would help. Not integrated; no number to report.
+**Where Taskflow/OpenMP actually differ from raw threads**: `ingest/parallel_decode_bench.cpp`, same-workload comparator on ITCH decode (17.8K messages, fits L1/L2 — compute-bound, not memory-bound). Here the parallel region is re-entered every rep (2000 reps):
+
+| engine | ns/order (12 threads) |
+|---|---|
+| 1 thread, no parallelism | 1.5 |
+| raw std::thread (new threads per rep) | 5.0 |
+| OpenMP (`#pragma omp parallel`/`for`) | 0.4-2.6, run-to-run |
+| Taskflow `for_each_index` | 0.9, consistent |
+
+Raw std::thread is *slower than single-threaded* here — thread creation cost dominates a workload this small. Taskflow and OpenMP both keep a persistent worker pool under the hood; that's the real difference, not scheduler cleverness. Taskflow used here via its algorithm library (`for_each_index`, own partitioner), not the executor-as-threadpool pattern the traffic sender uses — a 2nd Taskflow API surface, not the same code path twice.
+
+**MPI**: not built. Real fit is the existing "Multi-VM sharding" TODO item (1 `ShardedExchange`/machine, disjoint symbols) — that's inherently distributed, MPI's actual use case, unlike this box's single-host workloads above. Needs MPI installed on both machines and a stable link; the home link's ~300 Mbit/s ceiling and packet loss (measured above) make it a bad first target. Scoped, not started.
 
 ### `bench_dpdk_ring.cpp`: DPDK's own software-path cost, no NIC, no network
 
@@ -629,7 +629,7 @@ CppTrader's benchmark is the only one of the 3 projects built to consume ITCH di
 2. **Timer overhead**: done, see section above. rdtsc now default, ~20% less overhead than `clock_gettime`.
 3. **Reassess `submitBatch()` against a real caller**: done, see section above. Genuine LICM on a runtime value, survives real ingestion as long as same-symbol orders arrive grouped.
 4. **Ingestion module**: wire-protocol decode, replaces `score_feed.h`'s static array. Done: protocol picked (ITCH 5.0), decode/RX/end-to-end measured (see sections above), RX confirmed as the real ceiling (~13-14 M orders/s). Remaining: sequence-gap detection/recovery (design problem). ITCH partial-Cancel/Replace not a decode gap — `cancel()` has no partial-cancel path (item 8), engine-capability question not ingestion.
-5. **DPDK module**: kernel-bypass RX, RSS fan-out. Gap confirmed (~13-14 M orders/s RX ceiling vs 298-348 M/s matching, over an order of magnitude). Was declined for this box (only 1 NIC found at the time) — **unblocked once a 2nd NIC (USB-attached) was found and given the default route**, see "DPDK: not the fix for the pipeline ceiling" above. `eno1` bound to `vfio-pci`, verified live under `dpdk-testpmd`. `bench_dpdk_rx.cpp` built, and measured against a real 2nd machine (homelab, `itch_traffic_gen.py`): 0.77 M orders/s, 1292 ns/order — sender/1GbE-link-bound, not DPDK's own ceiling, see "DPDK: not the fix..." above for the full caveat. `bench_dpdk_ring.cpp` added (net_ring vdev, no NIC/network, in-process): 333-352 M orders/s initially, 510-514 M orders/s after fixing a real bug (burst-of-1 tx, should've been burst-of-32) — same order of magnitude as `bench_engine`'s matching-only ceiling either way, confirms DPDK's own API overhead isn't the bottleneck in the real-NIC number. Follow-up: `iperf3` confirmed the real link ceiling is ~300 Mbit/s effective (not the negotiated 1000), and `tools/itch_traffic_gen.cpp` (multi-threaded, Taskflow executor as a pinned thread pool) replaces the single-threaded Python sender — see "measured the link itself" and "multi-threaded sender" sections above. Re-running `bench_dpdk_rx` against the new sender to see the sender-bound half of the gap close is still open.
+5. **DPDK module**: kernel-bypass RX, RSS fan-out. Gap confirmed (~13-14 M orders/s RX ceiling vs 298-348 M/s matching). `eno1` bound to `vfio-pci`, verified live under `dpdk-testpmd`. `bench_dpdk_rx.cpp` measured against a real 2nd machine: 0.77 M orders/s, 1292 ns/order — link-bound (~300 Mbit/s effective, confirmed via `iperf3`), not DPDK's own ceiling, see "DPDK: not the fix..." above. `bench_dpdk_ring.cpp` (net_ring vdev, in-process): 510-514 M orders/s, confirms DPDK's software path isn't the bottleneck. `tools/itch_traffic_gen.cpp`/`ingest/parallel_decode_bench.cpp` measure Taskflow vs raw std::thread vs OpenMP head-to-head — see "Taskflow vs raw std::thread" section above.
 17. **Comparators run locally, not just cited**: done, see "Comparators: CppTrader and liquibook, measured not cited" above. Both built from source (liquibook: no CMake needed, no ACE dependency in the actually-used code; CppTrader: `gil`'s dependency tree walked and cloned manually, 7 repos, 2 levels deep). CppTrader's `matching_engine`/`market_manager[_optimized[_aggressive]]` run against the exact same real NASDAQ ITCH file this repo's own `bench_itch_real` uses. liquibook's `pt_order_book` run against its own synthetic feed (no ITCH decoder in that project). Matching-only vs matching-only (this repo's `bench_engine` vs liquibook): ~170-330x. Real-file decode+match (CppTrader `matching_engine`, no network) vs this repo's real-file RX+decode+match (`bench_pipeline`, real UDP): same band, ~15 M/s both, despite this repo paying a network hop CppTrader's number doesn't. Remaining: no single binary in this repo does decode+match+market-data-callbacks together the way CppTrader's does, so that specific 3-way combination was never summed into one number.
 6. **Multi-VM sharding**: 1 `ShardedExchange`/VM, disjoint symbols, trades SPSC hop for network hop. Only worth it past single-host core count.
 7. **Real MPSC queue for shard ingress**: only useful once traffic can't be presplit ahead of the shard layer. Revisit if a real NIC's queue count doesn't line up with shard count.

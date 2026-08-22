@@ -97,15 +97,18 @@ set(BENCH_DPDK_RX_SRCS dpdk/rx.cpp)
 # port, in-process only. Runs unprivileged, no hugepages/root needed.
 # Not gated by BENCH_NETWORK: never touches a real socket or NIC.
 set(BENCH_DPDK_RING_SRCS dpdk/ring.cpp)
-# Multi-threaded companion to tools/itch_traffic_gen.py, item 5's DPDK
-# section: the Python sender is single-threaded (~127k frames/s), 1 of the
-# 2 confirmed bottlenecks behind bench_dpdk_rx's real-NIC number. N worker
-# tasks via Taskflow's executor (work-stealing thread pool, not the
-# default task-graph usecase), each own AF_PACKET socket, pinned to a
-# distinct quiet core (cpu_topology.h). Needs root (raw sockets), gated
-# with BENCH_NETWORK like the other real-socket binaries.
+# Traffic sender for bench_dpdk_rx (item 5's DPDK section). N worker
+# threads, engine selectable (Taskflow executor or raw std::thread - see
+# PERFORMANCE.md, they tie for this long-lived-thread workload), each own
+# AF_PACKET socket, pinned to a distinct quiet core (cpu_topology.h).
+# Needs root (raw sockets), gated with BENCH_NETWORK like the other
+# real-socket binaries.
 find_package(Taskflow QUIET)
+find_package(OpenMP QUIET)
 set(ITCH_TRAFFIC_GEN_SRCS tools/itch_traffic_gen.cpp)
+# Same-workload comparator: raw std::thread vs OpenMP vs Taskflow on ITCH
+# decode (compute-bound, not link-bound). See PERFORMANCE.md.
+set(PARALLEL_DECODE_BENCH_SRCS ingest/parallel_decode_bench.cpp)
 
 add_executable(test ${TEST_SRCS})
 add_executable(score ${SCORE_SRCS})
@@ -137,6 +140,14 @@ if(BENCH_NETWORK)
     target_compile_options(itch_traffic_gen PRIVATE -std=c++20)
   else()
     message(STATUS "Taskflow not found via find_package, skipping itch_traffic_gen")
+  endif()
+
+  if(Taskflow_FOUND AND OpenMP_CXX_FOUND)
+    add_executable(bench_parallel_decode ${PARALLEL_DECODE_BENCH_SRCS})
+    target_link_libraries(bench_parallel_decode PRIVATE Taskflow::Taskflow OpenMP::OpenMP_CXX pthread)
+    target_compile_options(bench_parallel_decode PRIVATE -std=c++20)
+  else()
+    message(STATUS "Taskflow and/or OpenMP not found, skipping bench_parallel_decode")
   endif()
 else()
   message(STATUS "BENCH_NETWORK=OFF: skipping bench_ingest_rx, bench_pipeline, gateway, gateway_smoketest, bench_gateway_load, itch_traffic_gen")
