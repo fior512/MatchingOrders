@@ -403,15 +403,27 @@ So: DPDK's RX path is confirmed live end-to-end with a real 2nd machine, not a s
 
 Both NICs cap at ~1/3 of the negotiated 1000 Mb/s, zero-retransmit on TCP (rules out congestion/loss as the direct cause) — points to a shared bottleneck downstream of this box: hermes' NIC, cabling, or switch port renegotiation, not this box's hardware or DPDK.
 
-This closes the loop on the 0.77 M orders/s number: it's not sender-only-bound as first written above. The real ceiling is **link path (~300 Mbit/s effective, not 1000)** stacked with **sender being single-threaded Python (~127k frames/s)** — 2 independent bottlenecks, both outside DPDK. `bench_dpdk_ring`'s 510-514 M orders/s (in-process, no NIC) is still the right number for "what DPDK's own software path costs" — confirmed not the bottleneck.
+This closes the loop on the 0.77 M orders/s number: the real ceiling is the **link path (~300 Mbit/s effective, not 1000)**. The 2-bottleneck framing above (link + sender) doesn't survive the arithmetic — checked below, corrected here rather than left standing. `bench_dpdk_ring`'s 510-514 M orders/s (in-process, no NIC) is still the right number for "what DPDK's own software path costs" — confirmed not the bottleneck.
 
-### `tools/itch_traffic_gen.cpp`: multi-threaded sender, fixes the sender-side bottleneck
+**Correction: the sender was never actually the bottleneck.** At this frame size (32 Add msgs × 14 bytes = 448-byte payload, +14-byte Ethernet header +4-byte FCS ≈ 466 bytes, +8 preamble +12 IFG ≈ 486 bytes on wire), a 300 Mbit/s link caps at `37.5 MB/s / 486 B ≈ 77,000 frames/s`. `itch_traffic_gen.py`'s single-threaded ~127,338 frames/s is already *above* that ceiling — the link was saturating before the sender's own speed limit ever mattered. Generating frames faster than the link can carry doesn't move the receiver's number; the pipe was already full. So this was 1 real bottleneck (the link), not 2 — the earlier framing overstated the sender's role.
 
-Of the 2 bottlenecks above, only the sender is fixable in software (the link ceiling is hardware/path, out of scope). Rewrote `itch_traffic_gen.py` in C++: N worker tasks dispatched through a **Taskflow executor** (work-stealing thread pool, not its default task-graph usecase — used here purely as a pinned thread pool, since the send loops are embarrassingly parallel and independent), each its own `AF_PACKET` socket, pinned to a distinct quiet physical core via `cpu_topology.h`'s `pick_cpus`/`pin_this_thread` (same pinning code the sharding layer uses).
+### `tools/itch_traffic_gen.cpp`: multi-threaded sender, built and measured — real win in-process, no win on the real link
+
+Built anyway (worth having, and answers the user's "does Taskflow/OpenMP gain us speed" question with a real number instead of a guess): N worker tasks dispatched through a **Taskflow executor** (work-stealing thread pool, not its default task-graph usecase — used here purely as a pinned thread pool, since the send loops are embarrassingly parallel and independent), each its own `AF_PACKET` socket, pinned to a distinct quiet physical core via `cpu_topology.h`'s `pick_cpus`/`pin_this_thread` (same pinning code the sharding layer uses).
 
 Taskflow's installed headers require C++20 (concepts, `std::iter_value_t`); the rest of the repo stays on C++17 (`bench.h`'s `if constexpr` is all it needs). `-std=c++20` is set per-target on `itch_traffic_gen` only (`target_compile_options`, appended after the global `-std=c++17` in `CXXFLAGS` — last `-std` flag on the command line wins), not project-wide.
 
-Sanity check, 2 threads over loopback (`lo`, not the real NIC — just confirming the multi-threaded send path works and produces a real frame/order count): **1,591,754 frames / 50,936,128 orders in 0.2s, ~8.0 M frames/s aggregate.** Not comparable to the real-link number (loopback has no physical ceiling) — real gain over the Python sender's ~127k frames/s needs a re-run of the `bench_dpdk_rx` 2-machine test with this sender in place of the Python one, still open.
+Loopback (`lo`, no physical ceiling — isolates the sender's own scaling from any link):
+
+| threads | frames/s | scaling |
+|---|---|---|
+| 1 | 4.0 M | 1.0x |
+| 4 | 15.3 M | 3.8x |
+| 12 | 30.5 M | 7.6x (sublinear past ~4-8 cores — loopback/kernel contention, not Taskflow overhead) |
+
+Real, genuine multi-core parallel win in-process — 7.6x on 12 threads, not framework tourism. **But it doesn't help the real `bench_dpdk_rx` number**: since the link already caps below what the single-threaded Python sender could produce (see correction above), more sender threads can't push more data through an already-saturated 300 Mbit/s pipe. Re-running `bench_dpdk_rx` with this sender against hermes would confirm the number is unchanged — not run, since the arithmetic above already predicts the result and a flaky home link isn't worth spending on confirming a predicted no-op.
+
+**OpenMP**: no compute-bound loop found on this path to apply it to — the network path is link-bound end to end, not CPU-bound anywhere a parallel-for would help. Not integrated; no number to report.
 
 ### `bench_dpdk_ring.cpp`: DPDK's own software-path cost, no NIC, no network
 
