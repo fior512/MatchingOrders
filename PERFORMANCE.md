@@ -391,6 +391,20 @@ Read this honestly, not as DPDK's ceiling: this number is bottlenecked by 2 thin
 
 So: DPDK's RX path is confirmed live end-to-end with a real 2nd machine, not a synthetic in-process loop — that was the open question. The 0.77 M orders/s number is real but sender/link-bound, not comparable to `bench_ingest_rx`'s 12-14 M orders/s loopback-UDP number (different bottleneck entirely, not an apples-to-apples RX-path comparison). Getting a number that actually stresses DPDK's own ceiling would need a faster sender (multi-threaded, a 2nd DPDK TX app, or real pktgen hardware) and a faster link (2.5GbE end to end) — both out of scope for this box today, noted as still open.
 
+**Follow-up: measured the link itself, not just its negotiated speed.** `ethtool` reports 1000 Mb/s on both `eno1` and this box's 2nd NIC — but negotiated speed isn't achieved throughput. Ran `iperf3` (this box → homelab, same 2 machines as the DPDK test) to check.
+
+| Test | Result |
+|---|---|
+| `ping` (same LAN) | 0% loss, RTT 2.2-8.4 ms (jittery — high for same-LAN gigabit) |
+| TCP, 1 stream, `eno1` bound (same iface `bench_dpdk_rx` used) | 325 Mbit/s avg, 0-2 retransmits |
+| TCP, 1 stream, 2nd NIC | 290-330 Mbit/s avg, 0 retransmits |
+| TCP, 3 parallel streams | ~290-303 Mbit/s combined (not additive), uneven per-stream split |
+| UDP, 500 Mbit/s target | 45% datagram loss (155,215 / 345,177 lost) |
+
+Both NICs cap at ~1/3 of the negotiated 1000 Mb/s, zero-retransmit on TCP (rules out congestion/loss as the direct cause) — points to a shared bottleneck downstream of this box: hermes' NIC, cabling, or switch port renegotiation, not this box's hardware or DPDK.
+
+This closes the loop on the 0.77 M orders/s number: it's not sender-only-bound as first written above. The real ceiling is **link path (~300 Mbit/s effective, not 1000)** stacked with **sender being single-threaded Python (~127k frames/s)** — 2 independent bottlenecks, both outside DPDK. `bench_dpdk_ring`'s 510-514 M orders/s (in-process, no NIC) is still the right number for "what DPDK's own software path costs" — confirmed not the bottleneck.
+
 ### `bench_dpdk_ring.cpp`: DPDK's own software-path cost, no NIC, no network
 
 This box's home network turned out to be too flaky to lean on for iterative benchmarking (SSH resets mid-handshake, 2 sequential-not-overlapping runs before the wait-for-first-frame fix above). `bench_dpdk_ring.cpp` sidesteps the network entirely: DPDK's `net_ring` vdev creates a self-looping virtual port (TX reappears as RX on the same port), all in-process, no NIC, no PCIe DMA, no root, no hugepages (`--no-pci --no-huge --in-memory`). Answers a different question than `bench_dpdk_rx`: not "what does the network+NIC cost," but "what does DPDK's own mbuf/ring/ethdev API cost, best case." Run: `./build/bench_dpdk_ring`, no args, no sudo.
