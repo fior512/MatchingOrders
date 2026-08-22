@@ -16,6 +16,7 @@
 // N shards / P producers (1 lane/shard, partitioned by shard), and
 // producers-per-shard (1 shard, multiple lanes).
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -286,6 +287,37 @@ class ShardedExchange {
     const uint32_t bookId = shard->addBook();
     route_.push_back(SymbolRoute{shard, bookId, laneId, 0});
     return static_cast<uint32_t>(route_.size() - 1);
+  }
+
+  // Places symbols by estimated relative order volume ("weight" - a real
+  // venue has this from historical volume, avg orders/day, whatever a
+  // caller already tracks) instead of registerSymbol()'s hash. Hash
+  // routing is liquidity-blind: 2 high-volume symbols can land on the
+  // same shard by chance (that shard now does ~2x the work, still 1
+  // core), while 2 near-idle symbols land on separate shards (2 cores
+  // mostly idle-polling). LPT (Longest Processing Time first): sort by
+  // weight descending, place each symbol on whichever shard currently
+  // holds the least total weight. Classic bin-balancing bound: worst
+  // case <= 4/3 * optimal, 1 O(n log n) pass - this doesn't need a
+  // solver, just don't let 2 heavy symbols collide. Returns symbolIds in
+  // the same order as `symbols`. Not safe once start() has run.
+  std::vector<uint32_t> registerSymbolsWeighted(const std::vector<Field>& symbols,
+                                                 const std::vector<double>& weights) {
+    const size_t n = symbols.size();
+    std::vector<uint32_t> byWeightDesc(n);
+    for (size_t i = 0; i < n; ++i) byWeightDesc[i] = static_cast<uint32_t>(i);
+    std::sort(byWeightDesc.begin(), byWeightDesc.end(),
+              [&](uint32_t a, uint32_t b) { return weights[a] > weights[b]; });
+
+    std::vector<double> shardLoad(shards_.size(), 0.0);
+    std::vector<uint32_t> symbolIds(n);
+    for (uint32_t i : byWeightDesc) {
+      const size_t lightest = static_cast<size_t>(
+          std::min_element(shardLoad.begin(), shardLoad.end()) - shardLoad.begin());
+      symbolIds[i] = registerSymbolOnShard(symbols[i], static_cast<uint32_t>(lightest));
+      shardLoad[lightest] += weights[i];
+    }
+    return symbolIds;
   }
 
   // New inbound lane on 1 shard, for the producers-per-shard experiment

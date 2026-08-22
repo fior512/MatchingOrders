@@ -22,6 +22,7 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 | `score` | `harness/score.cpp` | official submission score | `./build/score` |
 | `bench_engine` | `engine/bench.cpp` | matching only, no I/O | `./build/bench_engine` |
 | `bench_sharded` | `sharding/bench.cpp` | multi-core scaling, producer/shard ratios | `./build/bench_sharded` |
+| `bench_liquidity` | `sharding/liquidity_bench.cpp` | LPT vs hash symbol placement under skewed volume | `./build/bench_liquidity` |
 
 ## Ingestion (ITCH-modeled wire format)
 

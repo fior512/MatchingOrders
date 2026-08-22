@@ -56,6 +56,9 @@ set(BENCH_SRCS engine/order_book.cpp engine/engine.cpp engine/bench.cpp)
 # cores. order_book.cpp is all this needs from the engine, shard.h talks
 # to OrderBook directly, not through engine.cpp's single global instance.
 set(BENCH_SHARDED_SRCS engine/order_book.cpp sharding/bench.cpp)
+# Weighted (LPT) vs hash symbol placement under skewed per-symbol volume.
+# See shard.h's registerSymbolsWeighted() and PERFORMANCE.md.
+set(BENCH_LIQUIDITY_SRCS engine/order_book.cpp sharding/liquidity_bench.cpp)
 # Decode-only harness: no engine, no queue. Answers whether wire-protocol
 # decode cost dwarfs enqueue cost, before an ingestion module exists.
 set(BENCH_INGEST_SRCS ingest/decode_bench.cpp)
@@ -114,6 +117,8 @@ add_executable(test ${TEST_SRCS})
 add_executable(score ${SCORE_SRCS})
 add_executable(bench_engine ${BENCH_SRCS})
 add_executable(bench_sharded ${BENCH_SHARDED_SRCS})
+add_executable(bench_liquidity ${BENCH_LIQUIDITY_SRCS})
+target_link_libraries(bench_liquidity pthread)
 add_executable(bench_ingest ${BENCH_INGEST_SRCS})
 add_executable(bench_itch_real ${BENCH_ITCH_REAL_SRCS})
 target_link_libraries(bench_sharded pthread)

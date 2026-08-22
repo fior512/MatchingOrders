@@ -476,6 +476,30 @@ Added opt-in `SCHED_FIFO` (`cputopo::maybe_set_realtime()`, priority 50, gated b
 
 `maybe_set_realtime()` stays in the tree, opt-in, default off: real result worth keeping, not worth using as configured. Fixing it for real would mean either raising `sched_rt_runtime_us` toward `sched_rt_period_us` (trades the safety margin that stops a runaway RT thread from locking out the rest of the box) or moving off busy-spin waits in `shard.h`/`spsc_queue.h` first — bigger change, not attempted here.
 
+## Liquidity-weighted symbol placement: LPT vs hash, measured
+
+`registerSymbol()` routes by `hash(symbol) % numShards` - liquidity-blind. 2 high-volume symbols can land on the same shard by chance; that shard then does ~2x the work of the others. Added `registerSymbolsWeighted(symbols, weights)`: LPT (Longest Processing Time first) - sort by weight descending, place each symbol on whichever shard currently holds the least total weight. Standard bin-balancing algorithm, 1 `O(n log n)` pass, no solver.
+
+**A. Monte Carlo** (`bench_liquidity`, no threads): imbalance ratio = max shard weight / ideal average, 1.0 = perfect, 2000 random Zipf-skewed trials per row.
+
+| shards | symbols | hash avg | hash worst | LPT avg | LPT worst |
+|---|---|---|---|---|---|
+| 4 | 20 | 1.86 | 3.28 | 1.11 | 1.11 |
+| 6 | 20 | 2.45 | 4.35 | 1.67 | 1.67 |
+| 8 | 20 | 2.96 | 5.50 | 2.22 | 2.22 |
+| 12 | 20 | 4.09 | 7.67 | 3.34 | 3.34 |
+
+LPT beats hash at every shard/symbol count tried. LPT's worst == avg: deterministic given a weight multiset, doesn't depend on symbol names.
+
+**B. Concrete live run**: 6 shards, 4 hot symbols (500K orders each) + 16 cold (5K each), real `submit()`/`drain()`. These particular symbol names hash 2 of the 4 hot symbols onto the same shard (checked directly, not assumed). Preloaded before `start()` so the timed region is pure parallel drain, not producer enqueue cost (a lone producer's enqueue cost is its own separate ceiling, see "Partitioned producers" above - conflating the two hid the effect on the first attempt).
+
+| placement | time (best of 5) |
+|---|---|
+| hash | 9.8-10.2 ms |
+| LPT | 4.7-5.4 ms |
+
+**~1.9-2.1x faster**, 5/5 runs. Matches theory: 2 colliding hot symbols roughly doubles that shard's work, LPT spreads them onto 4 separate shards. `./build/test`: 14/14, `bench_sharded`: 0 mismatches - no regression.
+
 ## `shard.h` idle-spin: real win found, reverted for a correctness regression
 
 Profiled `gateway.cpp` under real load (`strace -c -f`, `bench_gateway_load`, 8 connections, 3s, `QC_WAL_SYNC=1`) to find where the gap between matching (300+ M/s) and the gateway's measured 88.7K-104K orders/s actually goes, before reaching for a bigger lever like `io_uring`. Result: **`sched_yield` — 22.7% of total syscall time, 416,624 calls for 70,408 executions delivered (~5.9 yields/execution)**. Root cause: `Shard::run()`'s idle-poll loop (`sharding/shard.h`) calls `std::this_thread::yield()` — a real syscall — every time its lane is momentarily empty. `bench_sharded`'s saturated-replay mode almost never hits this (the lane stays full), so this cost was invisible in every previously-published sharding number; a live gateway's sparse, bursty order arrival hits it constantly.
