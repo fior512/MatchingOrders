@@ -48,6 +48,10 @@ else()
 endif()
 
 set(TEST_SRCS engine/order_book.cpp engine/engine.cpp harness/test.cpp)
+# OrderBook::setSelfTradeCheck() correctness, exercised directly against
+# OB::OrderBook (not routed through engine.h's required API - the hook
+# isn't part of the QuantCup contract). See PERFORMANCE.md item 8.
+set(SELF_TRADE_TEST_SRCS engine/order_book.cpp harness/self_trade_test.cpp)
 set(SCORE_SRCS engine/order_book.cpp engine/engine.cpp harness/score.cpp)
 # Engine-only harness: no SPSC, no per-batch timer. Iterate against this when
 # optimizing the matching engine; `score` stays the submission number.
@@ -118,6 +122,7 @@ set(ITCH_TRAFFIC_GEN_SRCS tools/itch_traffic_gen.cpp)
 set(PARALLEL_DECODE_BENCH_SRCS ingest/parallel_decode_bench.cpp)
 
 add_executable(test ${TEST_SRCS})
+add_executable(self_trade_test ${SELF_TRADE_TEST_SRCS})
 add_executable(score ${SCORE_SRCS})
 add_executable(bench_engine ${BENCH_SRCS})
 add_executable(bench_sharded ${BENCH_SHARDED_SRCS})

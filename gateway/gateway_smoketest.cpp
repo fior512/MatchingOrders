@@ -157,6 +157,28 @@ int main(int argc, char** argv) {
   f = recvFrame(a);
   check(!f.empty() && f[0] == gw::kCancelAck, "session A gets CancelAck for its own order");
 
+  printf("--- self-trade prevention: same session can't cross itself ---\n");
+  newOrder(a, "GOOG", /*sell*/ 1, 200, 10, /*clientOrderId*/ 5);
+  f = recvFrame(a);
+  check(!f.empty() && f[0] == gw::kAck, "session A gets Ack for GOOG resting sell");
+
+  newOrder(a, "GOOG", /*buy*/ 0, 200, 10, /*clientOrderId*/ 6);
+  f = recvFrame(a);
+  check(!f.empty() && f[0] == gw::kAck, "session A gets Ack for its own crossing buy (accepted, not filled)");
+  // No execution report should follow: the resting sell was self-trade
+  // cancelled instead of matched. Confirm by sending a real cross from a
+  // different session next and checking it's the one that gets filled.
+  newOrder(b, "GOOG", /*sell*/ 1, 200, 10, /*clientOrderId*/ 2);
+  f = recvFrame(b);
+  check(!f.empty() && f[0] == gw::kAck, "session B gets Ack for its own GOOG sell");
+  f = recvFrame(a);
+  bool stpFilled = !f.empty() && f[0] == gw::kExecution;
+  if (stpFilled) {
+    const gw::ExecutionMsg m = gw::decode_execution(f.data());
+    stpFilled = m.side == 0 && m.price == 200 && m.size == 10;
+  }
+  check(stpFilled, "session A's resting buy fills against session B, not its own earlier sell");
+
   printf("--- validation: bad price rejected ---\n");
   newOrder(a, "AAPL", 0, /*price*/ 0, 1, 3);
   f = recvFrame(a);

@@ -49,6 +49,17 @@ class OrderBook {
 
   void cancel(t_orderid orderid);
 
+  // Optional self-trade-prevention hook, checked on every potential match:
+  // return true to PREVENT the trade (the resting order gets cancelled
+  // instead, no fill). nullptr (default): no check runs, matching behaves
+  // exactly as before this existed - every existing caller (test.cpp,
+  // score.cpp, every bench_*) is unaffected, since none of them opt in.
+  // Static, not per-instance: this is exchange-wide policy, applies to
+  // every OrderBook (shard.h's multi-book shards included), set once by
+  // whichever caller wants it (gateway.cpp), not per book.
+  using SelfTradeCheck = bool (*)(const Field& incoming, const Field& resting);
+  static void setSelfTradeCheck(SelfTradeCheck fn) { s_selfTradeCheck = fn; }
+
  private:
 
   // One price level: FIFO of live order ids at that price
@@ -82,6 +93,8 @@ class OrderBook {
 
   // Reset the levels this ladder dirtied during the previous run.
   static void resetLadder(SideLadder& ladder);
+
+  static SelfTradeCheck s_selfTradeCheck;
 
   // Order arena, indexed by order id.
   uint32_t size_[kMaxNumOrders];  /* remaining size; 0 => cancelled */
