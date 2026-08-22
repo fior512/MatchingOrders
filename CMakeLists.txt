@@ -56,6 +56,9 @@ set(BENCH_SRCS engine/order_book.cpp engine/engine.cpp engine/bench.cpp)
 # cores. order_book.cpp is all this needs from the engine, shard.h talks
 # to OrderBook directly, not through engine.cpp's single global instance.
 set(BENCH_SHARDED_SRCS engine/order_book.cpp sharding/bench.cpp)
+# Weighted (LPT) vs hash symbol placement under skewed per-symbol volume.
+# See shard.h's registerSymbolsWeighted() and PERFORMANCE.md.
+set(BENCH_LIQUIDITY_SRCS engine/order_book.cpp sharding/liquidity_bench.cpp)
 # Decode-only harness: no engine, no queue. Answers whether wire-protocol
 # decode cost dwarfs enqueue cost, before an ingestion module exists.
 set(BENCH_INGEST_SRCS ingest/decode_bench.cpp)
@@ -97,11 +100,25 @@ set(BENCH_DPDK_RX_SRCS dpdk/rx.cpp)
 # port, in-process only. Runs unprivileged, no hugepages/root needed.
 # Not gated by BENCH_NETWORK: never touches a real socket or NIC.
 set(BENCH_DPDK_RING_SRCS dpdk/ring.cpp)
+# Traffic sender for bench_dpdk_rx (item 5's DPDK section). N worker
+# threads, engine selectable (Taskflow executor or raw std::thread - see
+# PERFORMANCE.md, they tie for this long-lived-thread workload), each own
+# AF_PACKET socket, pinned to a distinct quiet core (cpu_topology.h).
+# Needs root (raw sockets), gated with BENCH_NETWORK like the other
+# real-socket binaries.
+find_package(Taskflow QUIET)
+find_package(OpenMP QUIET)
+set(ITCH_TRAFFIC_GEN_SRCS tools/itch_traffic_gen.cpp)
+# Same-workload comparator: raw std::thread vs OpenMP vs Taskflow on ITCH
+# decode (compute-bound, not link-bound). See PERFORMANCE.md.
+set(PARALLEL_DECODE_BENCH_SRCS ingest/parallel_decode_bench.cpp)
 
 add_executable(test ${TEST_SRCS})
 add_executable(score ${SCORE_SRCS})
 add_executable(bench_engine ${BENCH_SRCS})
 add_executable(bench_sharded ${BENCH_SHARDED_SRCS})
+add_executable(bench_liquidity ${BENCH_LIQUIDITY_SRCS})
+target_link_libraries(bench_liquidity pthread)
 add_executable(bench_ingest ${BENCH_INGEST_SRCS})
 add_executable(bench_itch_real ${BENCH_ITCH_REAL_SRCS})
 target_link_libraries(bench_sharded pthread)
@@ -116,8 +133,29 @@ if(BENCH_NETWORK)
   target_link_libraries(gateway pthread)
   target_link_libraries(bench_ingest_rx pthread)
   target_link_libraries(bench_pipeline pthread)
+
+  if(Taskflow_FOUND)
+    add_executable(itch_traffic_gen ${ITCH_TRAFFIC_GEN_SRCS})
+    target_link_libraries(itch_traffic_gen PRIVATE Taskflow::Taskflow pthread)
+    # Taskflow's installed headers use C++20 concepts/<iterator> facilities;
+    # the rest of this repo stays on C++17 (bench.h's if constexpr is all it
+    # needs) - override just for this 1 TU rather than raising the whole
+    # project's standard for 1 tool binary. -std=c++20 placed after the
+    # global -std=c++17 in CXXFLAGS wins (last flag on the command line).
+    target_compile_options(itch_traffic_gen PRIVATE -std=c++20)
+  else()
+    message(STATUS "Taskflow not found via find_package, skipping itch_traffic_gen")
+  endif()
+
+  if(Taskflow_FOUND AND OpenMP_CXX_FOUND)
+    add_executable(bench_parallel_decode ${PARALLEL_DECODE_BENCH_SRCS})
+    target_link_libraries(bench_parallel_decode PRIVATE Taskflow::Taskflow OpenMP::OpenMP_CXX pthread)
+    target_compile_options(bench_parallel_decode PRIVATE -std=c++20)
+  else()
+    message(STATUS "Taskflow and/or OpenMP not found, skipping bench_parallel_decode")
+  endif()
 else()
-  message(STATUS "BENCH_NETWORK=OFF: skipping bench_ingest_rx, bench_pipeline, gateway, gateway_smoketest, bench_gateway_load")
+  message(STATUS "BENCH_NETWORK=OFF: skipping bench_ingest_rx, bench_pipeline, gateway, gateway_smoketest, bench_gateway_load, itch_traffic_gen")
 endif()
 
 # WAL benches from disk, not network - not gated by BENCH_NETWORK.

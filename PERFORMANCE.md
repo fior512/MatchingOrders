@@ -377,22 +377,56 @@ Verified with `dpdk-testpmd -l 0-1 -n 4 -a 0000:08:00.0 -- -i`: port 0 came up w
 
 **`bench_dpdk_rx.cpp`, this repo's own DPDK RX bench**, added: same decode (`itch::Decoder`, `itch_wire.h`) and measurement shape (fixed warmup, fixed window, ns/order) as `bench_ingest_rx.cpp`, `rte_eth_rx_burst()` in place of `recvmmsg`/loopback UDP. Frames are raw Ethernet (no IP/UDP), tagged `EtherType 0x88b5` (IEEE 802 "Local Experimental Ethertype 1," never assigned to a real protocol) so the bench can ignore real LAN traffic reaching the same NIC instead of misparsing it. Built only when `libdpdk` is found via `pkg-config` (Arch's `dpdk` package ships `.so` only, no `.a` — the plain, non-`--static` `pkg-config --libs libdpdk` output is what's linked; the `--static` variant lists libraries that don't exist as `.a` files on this distro and fails at link time).
 
-Smoke-tested against the live `vfio-pci`-bound `eno1`: port opens, RX loop runs clean, reports `orders decoded: 0 - no traffic received` — correct, since no sender exists yet. **Needs an external traffic source to produce a real throughput number**: `bench_dpdk_rx.cpp` only receives, and DPDK-owned `eno1` is invisible to this box's own kernel network stack, so nothing on this box can send packets out through it anymore. `tools/itch_traffic_gen.py` (stdlib-only, `AF_PACKET` raw socket, no scapy dependency) is the companion sender — run from a **different** machine on the same L2 segment (same switch/router), addressed to `eno1`'s MAC, tagged the same `EtherType 0x88b5`:
+Smoke-tested against the live `vfio-pci`-bound `eno1`: port opens, RX loop runs clean, `orders decoded: 0 - no traffic received` (no sender running yet). Needs an external sender — DPDK owns `eno1`, invisible to this box's own kernel stack. `tools/itch_traffic_gen.cpp` (this repo, `AF_PACKET`, no deps) is the companion sender:
 
 ```bash
-sudo python3 tools/itch_traffic_gen.py --iface <sender's own NIC> \
-    --dst-mac 58:11:22:bb:fc:8e --duration 5 --msgs-per-frame 32
+sudo ./itch_traffic_gen --iface <sender's own NIC> --dst-mac 58:11:22:bb:fc:8e --duration 5 --msgs-per-frame 32
 ```
 
-**Measured, real 2nd machine, real number**: a homelab box (Ubuntu Server, separate physical host, `eth0`, same switch as this box) ran `itch_traffic_gen.py` for 5s (`--msgs-per-frame 32`), sending 636,691 frames / 20,374,112 orders total. `bench_dpdk_rx` originally used a fixed 500ms-warmup timer, which meant the receiver's clock and the sender's launch had to be hand-timed within its window across 2 separate machines/terminals — this failed twice in practice (processes finished 100% sequentially, 0 overlap, 0 orders both times). Fixed: `bench_dpdk_rx.cpp` now waits (up to 60s) for the *first* tagged frame to actually arrive before starting its own warmup/measure clock, removing the need to hand-sync 2 machines at all — start the receiver, then run the sender any time after, in either order.
+`bench_dpdk_rx.cpp` waits (up to 60s) for the first tagged frame before starting its warmup/measure clock — no hand-sync needed between the 2 machines.
 
-Result, with that fix: **48,370 tagged frames, 1,547,840 orders decoded, 2000ms measurement window → 1292.1 ns/order, 0.77 M orders/s.**
+**Measured, real 2nd machine (homelab, separate host, same switch)**: 636,691 frames / 20,374,112 orders sent in 5s → **48,370 tagged frames, 1,547,840 orders decoded, 2000ms window → 1292.1 ns/order, 0.77 M orders/s.**
 
-Read this honestly, not as DPDK's ceiling: this number is bottlenecked by 2 things outside DPDK itself, not by `bench_dpdk_rx`'s own RX path:
-- The link negotiated at 1000 Mb/s (confirmed via `ethtool` on `eno1` earlier in this doc), not RTL8125's full 2.5GbE — a hard physical ceiling regardless of software.
-- `itch_traffic_gen.py` is single-threaded Python over `AF_PACKET`, itself only capable of ~127k frames/s (636,691 frames / 5s) — well under what a real line-rate/multi-core generator would push, so the receiver was never actually pressure-tested against DPDK's real ceiling, only against what this specific sender could produce.
+Not DPDK's ceiling — bottlenecked by the link, confirmed below. `bench_ingest_rx`'s 12-14 M orders/s (loopback UDP) isn't a fair comparison, different bottleneck entirely.
 
-So: DPDK's RX path is confirmed live end-to-end with a real 2nd machine, not a synthetic in-process loop — that was the open question. The 0.77 M orders/s number is real but sender/link-bound, not comparable to `bench_ingest_rx`'s 12-14 M orders/s loopback-UDP number (different bottleneck entirely, not an apples-to-apples RX-path comparison). Getting a number that actually stresses DPDK's own ceiling would need a faster sender (multi-threaded, a 2nd DPDK TX app, or real pktgen hardware) and a faster link (2.5GbE end to end) — both out of scope for this box today, noted as still open.
+**Link measured directly** (`ethtool` reports 1000 Mb/s negotiated; not the same as achieved):
+
+| test | result |
+|---|---|
+| ping, same LAN | 0% loss, RTT 2.2-8.4 ms |
+| TCP, 1 stream, `eno1` | 325 Mbit/s, 0-2 retransmits |
+| TCP, 1 stream, 2nd NIC | 290-330 Mbit/s, 0 retransmits |
+| TCP, 3 parallel streams | ~290-303 Mbit/s combined, not additive |
+| UDP, 500 Mbit/s target | 45% datagram loss |
+
+Both NICs cap at ~1/3 of negotiated speed, 0 TCP retransmits (rules out congestion) — bottleneck is downstream of this box (hermes NIC, cable, switch port), not DPDK.
+
+**Link math closes the loop**: frame = 32×14B payload + 14B eth hdr + 4B FCS + 8B preamble + 12B IFG ≈ 486B on wire. At 300 Mbit/s (37.5 MB/s): `37.5e6 / 486 ≈ 77,000 frames/s` ceiling. The original sender (single-threaded, ~127k frames/s) was already *above* that ceiling — the link saturated first. 1 real bottleneck (link), not 2.
+
+### `tools/itch_traffic_gen.cpp`: Taskflow vs raw std::thread, measured
+
+`--engine taskflow|raw`. Loopback (`lo`, no link ceiling — isolates thread scaling):
+
+| threads | taskflow | raw std::thread |
+|---|---|---|
+| 1 | 3.9 M frames/s | 3.9 M frames/s |
+| 4 | 14.9 M frames/s | 15.1 M frames/s |
+| 12 | 27.9 M frames/s | 28.8 M frames/s |
+
+Tie. Expected: threads here are long-lived (run the whole test duration), not respawned per unit of work — no fork/join overhead for Taskflow's scheduler to save. Real multi-core scaling either way (~7.2x at 12 threads), but it can't move the real `bench_dpdk_rx` number — the link already saturates below a single thread's output (see link math above).
+
+**Where Taskflow/OpenMP actually differ from raw threads**: `ingest/parallel_decode_bench.cpp`, same-workload comparator on ITCH decode (17.8K messages, fits L1/L2 — compute-bound, not memory-bound). Here the parallel region is re-entered every rep (2000 reps):
+
+| engine | ns/order (12 threads) |
+|---|---|
+| 1 thread, no parallelism | 1.5 |
+| raw std::thread (new threads per rep) | 5.0 |
+| OpenMP (`#pragma omp parallel`/`for`) | 0.4-2.6, run-to-run |
+| Taskflow `for_each_index` | 0.9, consistent |
+
+Raw std::thread is *slower than single-threaded* here — thread creation cost dominates a workload this small. Taskflow and OpenMP both keep a persistent worker pool under the hood; that's the real difference, not scheduler cleverness. Taskflow used here via its algorithm library (`for_each_index`, own partitioner), not the executor-as-threadpool pattern the traffic sender uses — a 2nd Taskflow API surface, not the same code path twice.
+
+**MPI**: not built. Real fit is the existing "Multi-VM sharding" TODO item (1 `ShardedExchange`/machine, disjoint symbols) — that's inherently distributed, MPI's actual use case, unlike this box's single-host workloads above. Needs MPI installed on both machines and a stable link; the home link's ~300 Mbit/s ceiling and packet loss (measured above) make it a bad first target. Scoped, not started.
 
 ### `bench_dpdk_ring.cpp`: DPDK's own software-path cost, no NIC, no network
 
@@ -401,6 +435,10 @@ This box's home network turned out to be too flaky to lean on for iterative benc
 **First attempt was badly unstable**: producer/consumer as plain `std::thread`, run-to-run results swung from ~300 ns/order to ~210,000 ns/order — a 600x spread, not normal variance. Root cause: DPDK mempool caching is keyed per-lcore; a plain `std::thread` isn't a registered EAL lcore, so its `rte_pktmbuf_alloc`/`free` calls fall onto an unregistered/slower path instead of getting a per-core cache slot. **Fixed** by launching both threads through `rte_eal_remote_launch` onto real EAL worker lcores (`-l 0-2`: lcore 0 main/orchestration, lcores 1-2 as producer/consumer) instead of `std::thread` — the standard DPDK multi-threading pattern, not a workaround.
 
 Result, 5 repeated runs after the fix, all stable: **333.84, 342.79, 345.15, 352.25, 346.47 M orders/s** (2.8-3.0 ns/order). Tight spread, no bimodal behavior. Genuinely fast — same order of magnitude as this repo's own matching-engine ceiling (`bench_engine`, 298-574 M/s), meaning DPDK's own API overhead is not a bottleneck; whatever ceiling `bench_dpdk_rx`'s real-NIC number hits is downstream of DPDK itself (link speed, real PCIe/DMA cost, or the sender), not DPDK's software path.
+
+**Second pass, misuse of the library caught and fixed**: the producer above allocated and sent 1 mbuf at a time (`rte_pktmbuf_alloc` + `rte_eth_tx_burst(..., 1)` per frame) — a real bug, not a design choice. DPDK's entire cost model assumes amortizing the tx/rx burst call over many mbufs (the RX side already did this correctly, `kBurstSize=32`; the TX side didn't). Fixed: `rte_pktmbuf_alloc_bulk()` pulls 32 mbufs in 1 call, all 32 built and handed to a single `rte_eth_tx_burst(..., 32)` call, unsent mbufs (partial send) freed individually.
+
+5 runs after the burst-of-32 fix: **513.44, 510.31, 512.59, 511.29, 514.49 M orders/s** (1.9-2.0 ns/order). vs the burst-of-1 baseline (333-352 M/s): **~48% faster**, 5/5, tighter spread than before too. Genuine "edge of the library" win — DPDK's own API cost was previously masking real headroom, not exposing a ceiling.
 
 ## End-to-end pipeline, wired and measured
 
@@ -440,6 +478,56 @@ Added opt-in `SCHED_FIFO` (`cputopo::maybe_set_realtime()`, priority 50, gated b
 `QC_RT=1` doesn't tighten spread, it adds catastrophic outliers: 2 of 5 runs collapsed to ~9 M/s. Cause: every shard/producer thread here busy-spins (`Shard::run()`'s poll loop, `spsc_queue.h`'s producer/consumer). Multiple `SCHED_FIFO` threads share the box's single RT budget (`sched_rt_runtime_us=950000` of `sched_rt_period_us=1000000`, unmodified default). When the group's combined RT runtime hits that cap inside one period, the kernel throttles every RT thread on the box at once until the next period — a stall, not a slowdown, and it gets worse with more shards/producers since that's more spinners against the same shared budget. Couldn't confirm the throttle event directly (`dmesg` not permitted in this environment), but the symptom — stalls only under `QC_RT=1`, never baseline, scaling with thread count — is the throttle's known signature, not thermal or scheduler noise.
 
 `maybe_set_realtime()` stays in the tree, opt-in, default off: real result worth keeping, not worth using as configured. Fixing it for real would mean either raising `sched_rt_runtime_us` toward `sched_rt_period_us` (trades the safety margin that stops a runaway RT thread from locking out the rest of the box) or moving off busy-spin waits in `shard.h`/`spsc_queue.h` first — bigger change, not attempted here.
+
+## Liquidity-weighted symbol placement: LPT vs hash, measured
+
+`registerSymbol()` routes by `hash(symbol) % numShards` - liquidity-blind. 2 high-volume symbols can land on the same shard by chance; that shard then does ~2x the work of the others. Added `registerSymbolsWeighted(symbols, weights)`: LPT (Longest Processing Time first) - sort by weight descending, place each symbol on whichever shard currently holds the least total weight. Standard bin-balancing algorithm, 1 `O(n log n)` pass, no solver.
+
+**A. Monte Carlo** (`bench_liquidity`, no threads): imbalance ratio = max shard weight / ideal average, 1.0 = perfect, 2000 random Zipf-skewed trials per row.
+
+| shards | symbols | hash avg | hash worst | LPT avg | LPT worst |
+|---|---|---|---|---|---|
+| 4 | 20 | 1.86 | 3.28 | 1.11 | 1.11 |
+| 6 | 20 | 2.45 | 4.35 | 1.67 | 1.67 |
+| 8 | 20 | 2.96 | 5.50 | 2.22 | 2.22 |
+| 12 | 20 | 4.09 | 7.67 | 3.34 | 3.34 |
+
+LPT beats hash at every shard/symbol count tried. LPT's worst == avg: deterministic given a weight multiset, doesn't depend on symbol names.
+
+**B. Concrete live run**: 6 shards, 4 hot symbols (500K orders each) + 16 cold (5K each), real `submit()`/`drain()`. These particular symbol names hash 2 of the 4 hot symbols onto the same shard (checked directly, not assumed). Preloaded before `start()` so the timed region is pure parallel drain, not producer enqueue cost (a lone producer's enqueue cost is its own separate ceiling, see "Partitioned producers" above - conflating the two hid the effect on the first attempt).
+
+| placement | time (best of 5) |
+|---|---|
+| hash | 9.8-10.2 ms |
+| LPT | 4.7-5.4 ms |
+
+**~1.9-2.1x faster**, 5/5 runs. Matches theory: 2 colliding hot symbols roughly doubles that shard's work, LPT spreads them onto 4 separate shards. `./build/test`: 14/14, `bench_sharded`: 0 mismatches - no regression.
+
+## `shard.h` idle-spin: real win found, reverted for a correctness regression
+
+Profiled `gateway.cpp` under real load (`strace -c -f`, `bench_gateway_load`, 8 connections, 3s, `QC_WAL_SYNC=1`) to find where the gap between matching (300+ M/s) and the gateway's measured 88.7K-104K orders/s actually goes, before reaching for a bigger lever like `io_uring`. Result: **`sched_yield` — 22.7% of total syscall time, 416,624 calls for 70,408 executions delivered (~5.9 yields/execution)**. Root cause: `Shard::run()`'s idle-poll loop (`sharding/shard.h`) calls `std::this_thread::yield()` — a real syscall — every time its lane is momentarily empty. `bench_sharded`'s saturated-replay mode almost never hits this (the lane stays full), so this cost was invisible in every previously-published sharding number; a live gateway's sparse, bursty order arrival hits it constantly.
+
+First hypothesis, tested and wrong: assumed `gOutbound` (the shard-thread → gateway-thread execution-report handoff queue, capacity 4096) was filling up and spin-yielding on push. Raised it to 65536 + raised the drain cap (`kMaxDrainPerLoop`) from 512 to 8192, re-profiled: `sched_yield` count barely moved (416,624 → 403,375). Wrong queue.
+
+Real fix, once found: added `cputopo::spin_pause()` (x86 `PAUSE` via `__builtin_ia32_pause()`, falls back to `std::this_thread::yield()` off x86) to `harness/cpu_topology.h` — a CPU-level spin-wait hint, no kernel entry, the standard idiom real lock-free queues (moodycamel, Folly) use instead of yielding every iteration of a busy-poll loop. Swapped it into `shard.h`'s 3 spin sites (`flush()`'s full-queue wait, `drain()`'s completion wait, `run()`'s idle poll) and `gateway.cpp`'s own `gOutbound` push spin.
+
+Re-profiled: **`sched_yield` dropped to 0** (not reduced — gone entirely from the syscall table). Total real syscall time (excluding the `timeout` wrapper's own `wait4` noise) fell from ~3.4s to ~0.5s over the same window. Matched-duration throughput (8 connections, 10s, same harness as the WAL section's 88.7K/104.1K numbers): **sync=1: 88.7K → 111.5K orders/s (+25.7%), sync=0: 104.1K → 109.0K orders/s (+4.7%)**, confirmed on a 2nd run (108.8K). The sync/no-sync gap nearly disappeared — the removed spin overhead had been compounding with `fdatasync`, not adding to it independently.
+
+**Then `bench_sharded`'s own built-in correctness gate caught a regression the throughput number didn't show.** `bench_sharded`'s "pipeline, P=1" sweep (1 producer, round-robin, no `drain()` between replays, N shards up to 12) checks `executions == kExecsPerReplay * numShards * replays` after every row. With the `shard.h` spin_pause change: MISMATCH at shards 6, 7, 8, 10 — undercounts, each off by a multiple of 256 (`kBatchSize`). Isolated with a controlled A/B (`git stash`, rebuild, rerun): the identical sweep on the original `yield()`-based code produces zero mismatches across all 12 shard counts, every time. The `shard.h` change is responsible.
+
+Root cause not found within a reasonable time budget — plausible theory, not confirmed: `sched_yield()` is a real syscall, and a syscall crossing into the kernel and back is often a stronger memory fence in practice than the C++ atomics it's replacing require; `PAUSE` provides no such incidental ordering. If some synchronization in the multi-shard, no-inter-replay-drain path was relying on that accidental fence rather than an explicit acquire/release pairing, removing the syscall would expose it without changing any logic. Not confirmed — a theory, stated as one, not fact.
+
+**Decision at the time: reverted `shard.h`'s 3 spin sites back to `std::this_thread::yield()`**, kept only `gateway.cpp`'s own `gOutbound` fix. Not shipped then.
+
+### Root-caused and fixed
+
+Reproduced with instrumentation (per-shard `pushed` vs `processed` counters dumped on mismatch): every mismatch had `processed_ < pushed` on exactly 1 shard, by that shard's last partial batch — the worker thread's `run()` loop exited with unprocessed commands still queued. Confirms the theory above, precisely: `stop()`'s `running_.store(false, memory_order_relaxed)` and `run()`'s `running_.load(memory_order_relaxed)` are 2 different atomics from the queue's own `producer_pos_`/`processed_` — relaxed/relaxed gives no happens-before edge between "commands flushed" and "stop observed," so the consumer could see `running_==false` before the last flush's commands were visible to it. `sched_yield()`'s syscall boundary acted as an incidental full fence masking this; `spin_pause()` (plain `PAUSE`, no fence) exposed it.
+
+Fix, 2 parts:
+1. `running_`: `stop()`'s store → `memory_order_release`, `run()`'s load → `memory_order_acquire`. Establishes the missing happens-before edge.
+2. Still not sufficient alone: the drain *in the same iteration* that first observes `running_==false` was already sequenced *before* that acquire-load, so it can't benefit from the edge it establishes. Added a `stopping` latch: the iteration that first sees `running_==false` doesn't break immediately, it loops once more (now-guaranteed-fresh drain, sequenced-after the acquire) and only breaks if that pass finds nothing.
+
+Verified: 12 full sweep runs (1-12 shards, 500-1500 replays each) with `spin_pause()` shipped in `shard.h`, 0 mismatches (was reproducing 1-4 mismatches per sweep before the fix). `./build/test`: 14/14. Gateway re-measured: **110K orders/s** (sync=1, 8 connections, 10s) — matches the originally-measured +25.7% win. Shipped.
 
 ## A standing exchange process, item 10
 
@@ -578,7 +666,7 @@ CppTrader's benchmark is the only one of the 3 projects built to consume ITCH di
 2. **Timer overhead**: done, see section above. rdtsc now default, ~20% less overhead than `clock_gettime`.
 3. **Reassess `submitBatch()` against a real caller**: done, see section above. Genuine LICM on a runtime value, survives real ingestion as long as same-symbol orders arrive grouped.
 4. **Ingestion module**: wire-protocol decode, replaces `score_feed.h`'s static array. Done: protocol picked (ITCH 5.0), decode/RX/end-to-end measured (see sections above), RX confirmed as the real ceiling (~13-14 M orders/s). Remaining: sequence-gap detection/recovery (design problem). ITCH partial-Cancel/Replace not a decode gap — `cancel()` has no partial-cancel path (item 8), engine-capability question not ingestion.
-5. **DPDK module**: kernel-bypass RX, RSS fan-out. Gap confirmed (~13-14 M orders/s RX ceiling vs 298-348 M/s matching, over an order of magnitude). Was declined for this box (only 1 NIC found at the time) — **unblocked once a 2nd NIC (USB-attached) was found and given the default route**, see "DPDK: not the fix for the pipeline ceiling" above. `eno1` bound to `vfio-pci`, verified live under `dpdk-testpmd`. `bench_dpdk_rx.cpp` built, and measured against a real 2nd machine (homelab, `itch_traffic_gen.py`): 0.77 M orders/s, 1292 ns/order — sender/1GbE-link-bound, not DPDK's own ceiling, see "DPDK: not the fix..." above for the full caveat. `bench_dpdk_ring.cpp` added (net_ring vdev, no NIC/network, in-process): 333-352 M orders/s, same order of magnitude as `bench_engine`'s matching-only ceiling — confirms DPDK's own API overhead isn't the bottleneck in the real-NIC number.
+5. **DPDK module**: kernel-bypass RX, RSS fan-out. Gap confirmed (~13-14 M orders/s RX ceiling vs 298-348 M/s matching). `eno1` bound to `vfio-pci`, verified live under `dpdk-testpmd`. `bench_dpdk_rx.cpp` measured against a real 2nd machine: 0.77 M orders/s, 1292 ns/order — link-bound (~300 Mbit/s effective, confirmed via `iperf3`), not DPDK's own ceiling, see "DPDK: not the fix..." above. `bench_dpdk_ring.cpp` (net_ring vdev, in-process): 510-514 M orders/s, confirms DPDK's software path isn't the bottleneck. `tools/itch_traffic_gen.cpp`/`ingest/parallel_decode_bench.cpp` measure Taskflow vs raw std::thread vs OpenMP head-to-head — see "Taskflow vs raw std::thread" section above.
 17. **Comparators run locally, not just cited**: done, see "Comparators: CppTrader and liquibook, measured not cited" above. Both built from source (liquibook: no CMake needed, no ACE dependency in the actually-used code; CppTrader: `gil`'s dependency tree walked and cloned manually, 7 repos, 2 levels deep). CppTrader's `matching_engine`/`market_manager[_optimized[_aggressive]]` run against the exact same real NASDAQ ITCH file this repo's own `bench_itch_real` uses. liquibook's `pt_order_book` run against its own synthetic feed (no ITCH decoder in that project). Matching-only vs matching-only (this repo's `bench_engine` vs liquibook): ~170-330x. Real-file decode+match (CppTrader `matching_engine`, no network) vs this repo's real-file RX+decode+match (`bench_pipeline`, real UDP): same band, ~15 M/s both, despite this repo paying a network hop CppTrader's number doesn't. Remaining: no single binary in this repo does decode+match+market-data-callbacks together the way CppTrader's does, so that specific 3-way combination was never summed into one number.
 6. **Multi-VM sharding**: 1 `ShardedExchange`/VM, disjoint symbols, trades SPSC hop for network hop. Only worth it past single-host core count.
 7. **Real MPSC queue for shard ingress**: only useful once traffic can't be presplit ahead of the shard layer. Revisit if a real NIC's queue count doesn't line up with shard count.
@@ -591,3 +679,4 @@ CppTrader's benchmark is the only one of the 3 projects built to consume ITCH di
 14. **Durability (WAL)**: done, see section above. `wal.h` + `gateway.cpp` group-commit integration, crash-recovery tested (`kill -9` mid-run, restart, replay, new order crosses against the recovered one), throughput isolated (`bench_wal.cpp`: 0.64 M/s unbatched vs 112.56 M/s at batch=256). 1 of 5 "basic production" gaps identified when comparing against ranjan2829/CppTrader/LiquidBook-class numbers (durability, pre-trade risk checks, gateway authentication, real order types [item 11], market data publishing [item 12]) — the only one built so far. Remaining: no snapshot/compaction (log grows unbounded, replay capped at `kMaxNumOrders`/symbol), no replicated log (local `fdatasync` only, single point of failure), recovered orders have no live-session owner and are permanently uncancellable through the client protocol.
 15. **Pre-trade risk checks + sustained-load harness**: done, see section above. Price collar, max order size, max notional, position limit (resting-exposure approximation) — all 4 verified firing. `bench_gateway_load.cpp`: windowed multi-connection TCP load client, 88.7K orders/s sustained (WAL sync=1, real risk checks) vs 104.1K (sync=0, matched duration/connections) — durability's real-load cost (~14.8%) much smaller than the isolated WAL benchmark's worst case suggested. Found and fixed a real harness bug (unwindowed client made the gateway unresponsive to SIGINT for 10+ seconds, root cause: `Session::openOrders` growing unboundedly for filled-but-uncancelled orders, same order-id gap as item 10). Bigger finding, also fixed: the original fixed arena (`kMaxNumOrders`=101000/symbol) exhausted in ~10s under sustained multi-symbol load with no reset mechanism — raised to 2,000,000/symbol (item 16). Self-trade prevention named as a gap, not built: needs a pre-match engine hook that doesn't exist. Remaining of the 5: gateway authentication, real order types (item 11), market data publishing (item 12).
 16. **Arena cap raised, 101,000 -> 2,000,000/symbol**: done, see item 15's section above. Deferral, not a fix: still no snapshot/compaction (item 14's limitation), just moves the wall from ~10s to ~197s of runway at the measured real-load rate. Memory cost measured (`sizeof(OrderBook)`): 2.66MB -> 33.05MB/book, ~132MB for gateway.cpp's 4 symbols. `test`/`score` confirmed unaffected (arena's unused tail never faults in). Real fix (slot reuse via a free list) needs an order id in `t_execution` plus generation bits in `t_orderid` — an engine change touching the hot path and `score`'s comparability, not attempted.
+18. **`shard.h` idle-spin race, fixed**: see "`shard.h` idle-spin: real win found, reverted for a correctness regression" above. `Shard::run()`'s termination flag (`running_`) used relaxed/relaxed, no happens-before edge to the queue it was gating - root-caused via reproduction + per-shard pushed/processed instrumentation. Fixed: release/acquire on `running_`, plus a 1-more-pass latch since the iteration that first observes the acquire can't itself benefit from the edge it establishes. 12/12 clean sweep runs, `./build/test` 14/14, gateway re-measured at 110K orders/s (matches the original +25.7% finding). Shipped.

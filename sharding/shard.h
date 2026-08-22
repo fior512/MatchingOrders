@@ -16,6 +16,7 @@
 // N shards / P producers (1 lane/shard, partitioned by shard), and
 // producers-per-shard (1 shard, multiple lanes).
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -103,7 +104,7 @@ class Shard {
   void flush(uint32_t laneId) {
     Lane& lane = laneOf(laneId);
     if (lane.count == 0) return;
-    while (!lane.queue.publish(lane.batch, lane.count)) std::this_thread::yield();
+    while (!lane.queue.publish(lane.batch, lane.count)) cputopo::spin_pause();
     lane.pushed.fetch_add(lane.count, std::memory_order_relaxed);
     lane.count = 0;
   }
@@ -116,7 +117,7 @@ class Shard {
     uint64_t target = default_.pushed.load(std::memory_order_acquire);
     for (const auto& l : lanes_) target += l->pushed.load(std::memory_order_acquire);
     while (processed_.load(std::memory_order_acquire) != target) {
-      std::this_thread::yield();
+      cputopo::spin_pause();
     }
   }
 
@@ -132,10 +133,19 @@ class Shard {
   }
 
   // Drains every lane's queued commands, then stops the worker.
+  //
+  // running_ must be a release store here, acquire-loaded in run(): it's
+  // the only synchronization between "everything's been flush()'d" and
+  // run()'s termination check. Root-caused via TODO 18: relaxed/relaxed
+  // let run() observe running_==false before a lane's just-flushed
+  // commands were visible to it - real data loss (processed_ short of
+  // pushed by exactly 1 shard's last partial batch), not a timing
+  // flake. sched_yield()'s syscall boundary (a full fence) was masking
+  // this; cputopo::spin_pause() (plain PAUSE, no fence) exposed it.
   void stop() {
     flush(0);
     for (uint32_t i = 1; i <= lanes_.size(); ++i) flush(i);
-    running_.store(false, std::memory_order_relaxed);
+    running_.store(false, std::memory_order_release);
     if (worker_.joinable()) worker_.join();
   }
 
@@ -187,12 +197,25 @@ class Shard {
 #endif
     t_currentShard = this;
     Command buf[kBatchSize];
+    // stopping latches true the iteration running_'s acquire-load first
+    // observes false. That load synchronizes-with stop()'s release-store,
+    // so this loop's *next* drain pass (sequenced-after the acquire) is
+    // guaranteed to see every command flush()'d before stop() was called
+    // - even ones the drain earlier in *this* iteration (sequenced-before
+    // the acquire) might have missed. Without this extra pass, a
+    // relaxed/relaxed running_ (or breaking immediately on stopping) can
+    // exit with commands still unprocessed: root-caused via TODO 18.
+    bool stopping = false;
     for (;;) {
       bool any = drainLane(default_, buf);
       for (const auto& l : lanes_) any = drainLane(*l, buf) || any;
       if (any) continue;  // keep draining before checking running_
-      if (!running_.load(std::memory_order_relaxed)) break;
-      std::this_thread::yield();
+      if (stopping) break;  // already re-drained once after the acquire, empty for real
+      if (!running_.load(std::memory_order_acquire)) {
+        stopping = true;
+        continue;
+      }
+      cputopo::spin_pause();
     }
   }
 
@@ -264,6 +287,37 @@ class ShardedExchange {
     const uint32_t bookId = shard->addBook();
     route_.push_back(SymbolRoute{shard, bookId, laneId, 0});
     return static_cast<uint32_t>(route_.size() - 1);
+  }
+
+  // Places symbols by estimated relative order volume ("weight" - a real
+  // venue has this from historical volume, avg orders/day, whatever a
+  // caller already tracks) instead of registerSymbol()'s hash. Hash
+  // routing is liquidity-blind: 2 high-volume symbols can land on the
+  // same shard by chance (that shard now does ~2x the work, still 1
+  // core), while 2 near-idle symbols land on separate shards (2 cores
+  // mostly idle-polling). LPT (Longest Processing Time first): sort by
+  // weight descending, place each symbol on whichever shard currently
+  // holds the least total weight. Classic bin-balancing bound: worst
+  // case <= 4/3 * optimal, 1 O(n log n) pass - this doesn't need a
+  // solver, just don't let 2 heavy symbols collide. Returns symbolIds in
+  // the same order as `symbols`. Not safe once start() has run.
+  std::vector<uint32_t> registerSymbolsWeighted(const std::vector<Field>& symbols,
+                                                 const std::vector<double>& weights) {
+    const size_t n = symbols.size();
+    std::vector<uint32_t> byWeightDesc(n);
+    for (size_t i = 0; i < n; ++i) byWeightDesc[i] = static_cast<uint32_t>(i);
+    std::sort(byWeightDesc.begin(), byWeightDesc.end(),
+              [&](uint32_t a, uint32_t b) { return weights[a] > weights[b]; });
+
+    std::vector<double> shardLoad(shards_.size(), 0.0);
+    std::vector<uint32_t> symbolIds(n);
+    for (uint32_t i : byWeightDesc) {
+      const size_t lightest = static_cast<size_t>(
+          std::min_element(shardLoad.begin(), shardLoad.end()) - shardLoad.begin());
+      symbolIds[i] = registerSymbolOnShard(symbols[i], static_cast<uint32_t>(lightest));
+      shardLoad[lightest] += weights[i];
+    }
+    return symbolIds;
   }
 
   // New inbound lane on 1 shard, for the producers-per-shard experiment

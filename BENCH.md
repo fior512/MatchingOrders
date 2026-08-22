@@ -22,6 +22,7 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 | `score` | `harness/score.cpp` | official submission score | `./build/score` |
 | `bench_engine` | `engine/bench.cpp` | matching only, no I/O | `./build/bench_engine` |
 | `bench_sharded` | `sharding/bench.cpp` | multi-core scaling, producer/shard ratios | `./build/bench_sharded` |
+| `bench_liquidity` | `sharding/liquidity_bench.cpp` | LPT vs hash symbol placement under skewed volume | `./build/bench_liquidity` |
 
 ## Ingestion (ITCH-modeled wire format)
 
@@ -38,7 +39,7 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 |---|---|---|---|
 | `bench_dpdk_ring` | `dpdk/ring.cpp` | DPDK's own software-path cost, no NIC, no network (`net_ring` vdev) | `./build/bench_dpdk_ring` — no sudo, no setup |
 | `bench_dpdk_rx` [net] | `dpdk/rx.cpp` | real NIC RX under DPDK | needs a NIC bound to `vfio-pci` + a 2nd machine sending traffic. See PERFORMANCE.md's DPDK section for the full unblock steps. `sudo ./build/bench_dpdk_rx -l 0-1 -n 4 -a <pci addr> --` |
-| — | `tools/itch_traffic_gen.py` | companion sender for `bench_dpdk_rx` | run from a **different** machine on the same L2 segment: `sudo python3 tools/itch_traffic_gen.py --iface <nic> --dst-mac <target NIC MAC> --duration 5` |
+| — | `itch_traffic_gen` | companion sender for `bench_dpdk_rx` | run from a **different** machine on the same L2 segment: `sudo ./itch_traffic_gen --iface <nic> --dst-mac <target NIC MAC> --duration 5` |
 
 Both DPDK targets only build if `libdpdk` is found via `pkg-config`.
 
