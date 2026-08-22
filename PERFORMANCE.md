@@ -292,6 +292,15 @@ Answer: hoist survives a runtime-decoded `symbolId` as long as same-symbol order
 
 Read `order_book.cpp` end to end for item 8 candidates. Already tight: arena-based intrusive lists, lazy cancel (1 store), touched-list reset instead of memset, `askMin_`/`bidMax_` hoisted to locals, LTO inlines `execution()` away entirely. Branch-miss rate (7.4-9.5%) is the only number with headroom, but it's data-dependent (`order.side`, price-crosses-book, `sz < orderSize`), not structural. No code change made.
 
+**Revisited later with an actual test, not just an assessment.**
+
+| tried | why | result | kept |
+|---|---|---|---|
+| `__builtin_expect(sz < orderSize, 1)` on the fill-vs-consume branch | biases codegen toward "book entry gets fully consumed" as the common path | sequential batch testing (10 baseline runs, then 10 hinted runs) showed cycles/order 19.1 to 15.4, looked like a 19% win | no, false positive |
+| same hint, re-measured interleaved (this repo's own A/B discipline: alternate binaries, not sequential batches) | rule out thermal/scheduler drift before trusting a number | 11 interleaved pairs: baseline avg 17.65, hinted avg 16.00, but per-sample range 9.8-22.0 on both sides, gap smaller than the noise band. `instructions/order` (not scheduler-noise-sensitive) unchanged: 33.11 vs 33.12 | no, reverted |
+
+The sequential-batch result would have shipped as a real win without the interleaved re-check. Confirms the earlier "data-dependent, no lever found" assessment, now with a real measured attempt behind it instead of just a read-through.
+
 ## Ingestion decode cost, measured ahead of the module
 
 Item 4/5's blocking assumption ("decode would dwarf enqueue overhead") was untested. Built `bench_ingest.cpp`: decode-only, no engine, no queue, no `score.cpp`.
