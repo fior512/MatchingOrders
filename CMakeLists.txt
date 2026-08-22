@@ -97,6 +97,15 @@ set(BENCH_DPDK_RX_SRCS dpdk/rx.cpp)
 # port, in-process only. Runs unprivileged, no hugepages/root needed.
 # Not gated by BENCH_NETWORK: never touches a real socket or NIC.
 set(BENCH_DPDK_RING_SRCS dpdk/ring.cpp)
+# Multi-threaded companion to tools/itch_traffic_gen.py, item 5's DPDK
+# section: the Python sender is single-threaded (~127k frames/s), 1 of the
+# 2 confirmed bottlenecks behind bench_dpdk_rx's real-NIC number. N worker
+# tasks via Taskflow's executor (work-stealing thread pool, not the
+# default task-graph usecase), each own AF_PACKET socket, pinned to a
+# distinct quiet core (cpu_topology.h). Needs root (raw sockets), gated
+# with BENCH_NETWORK like the other real-socket binaries.
+find_package(Taskflow QUIET)
+set(ITCH_TRAFFIC_GEN_SRCS tools/itch_traffic_gen.cpp)
 
 add_executable(test ${TEST_SRCS})
 add_executable(score ${SCORE_SRCS})
@@ -116,8 +125,21 @@ if(BENCH_NETWORK)
   target_link_libraries(gateway pthread)
   target_link_libraries(bench_ingest_rx pthread)
   target_link_libraries(bench_pipeline pthread)
+
+  if(Taskflow_FOUND)
+    add_executable(itch_traffic_gen ${ITCH_TRAFFIC_GEN_SRCS})
+    target_link_libraries(itch_traffic_gen PRIVATE Taskflow::Taskflow pthread)
+    # Taskflow's installed headers use C++20 concepts/<iterator> facilities;
+    # the rest of this repo stays on C++17 (bench.h's if constexpr is all it
+    # needs) - override just for this 1 TU rather than raising the whole
+    # project's standard for 1 tool binary. -std=c++20 placed after the
+    # global -std=c++17 in CXXFLAGS wins (last flag on the command line).
+    target_compile_options(itch_traffic_gen PRIVATE -std=c++20)
+  else()
+    message(STATUS "Taskflow not found via find_package, skipping itch_traffic_gen")
+  endif()
 else()
-  message(STATUS "BENCH_NETWORK=OFF: skipping bench_ingest_rx, bench_pipeline, gateway, gateway_smoketest, bench_gateway_load")
+  message(STATUS "BENCH_NETWORK=OFF: skipping bench_ingest_rx, bench_pipeline, gateway, gateway_smoketest, bench_gateway_load, itch_traffic_gen")
 endif()
 
 # WAL benches from disk, not network - not gated by BENCH_NETWORK.
