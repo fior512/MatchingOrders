@@ -1,19 +1,14 @@
-// Multi-threaded raw-Ethernet ITCH-wire traffic generator, C++ rewrite of
-// itch_traffic_gen.py. Companion to bench_dpdk_rx.cpp / dpdk/rx.cpp.
+// Multi-threaded raw-Ethernet ITCH-wire traffic generator, companion to
+// bench_dpdk_rx.cpp / dpdk/rx.cpp. N worker threads, each its own
+// AF_PACKET socket, same pre-built frame, pinned to distinct quiet
+// physical cores (cpu_topology.h). --engine selects Taskflow's executor
+// (work-stealing thread pool, not its default task-graph usecase) or raw
+// std::thread - see PERFORMANCE.md, they tie here since threads are
+// long-lived, not respawned per unit of work.
 //
-// itch_traffic_gen.py is single-threaded Python over AF_PACKET, capped at
-// ~127k frames/s (see PERFORMANCE.md's DPDK section) - one of 2
-// independently-confirmed bottlenecks behind bench_dpdk_rx's 0.77 M
-// orders/s number, the other being the real link ceiling (~300 Mbit/s,
-// not the negotiated 1000). This fixes the sender side: N worker tasks,
-// each its own AF_PACKET socket, same pre-built frame, dispatched through
-// a Taskflow executor and pinned to distinct quiet physical cores
-// (cpu_topology.h) - Taskflow used as a real work-stealing thread pool
-// here, not the default task-graph usecase.
-//
-// Needs root (raw sockets) and a Linux sender, same as the Python version.
+// Needs root (raw sockets).
 // Usage:
-//   sudo ./itch_traffic_gen --iface eth0 --dst-mac 58:11:22:bb:fc:8e --duration 5 --msgs-per-frame 32 --threads 4
+//   sudo ./itch_traffic_gen --iface eth0 --dst-mac 58:11:22:bb:fc:8e --duration 5 --msgs-per-frame 32 --threads 4 --engine taskflow
 
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -115,6 +110,7 @@ int main(int argc, char** argv) {
   double duration = 5.0;
   int msgs_per_frame = 32;
   int threads = static_cast<int>(std::thread::hardware_concurrency());
+  std::string engine = "taskflow";
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -124,11 +120,12 @@ int main(int argc, char** argv) {
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--msgs-per-frame") msgs_per_frame = std::stoi(next());
     else if (a == "--threads") threads = std::stoi(next());
+    else if (a == "--engine") engine = next();
   }
-  if (iface.empty() || dst_mac_str.empty()) {
+  if (iface.empty() || dst_mac_str.empty() || (engine != "taskflow" && engine != "raw")) {
     fprintf(stderr,
             "usage: %s --iface IFACE --dst-mac MAC [--duration S] "
-            "[--msgs-per-frame N] [--threads N]\n",
+            "[--msgs-per-frame N] [--threads N] [--engine taskflow|raw]\n",
             argv[0]);
     return 1;
   }
@@ -150,8 +147,8 @@ int main(int argc, char** argv) {
   const std::vector<uint8_t> frame = build_frame(dst, src, payload);
   const std::vector<uint8_t> dir_frame = build_frame(dst, src, build_directory(locate, symbol));
 
-  // Seed handshake: 1 directory frame before the real traffic, same
-  // ordering assumption the Python sender makes.
+  // Seed handshake: 1 directory frame before the real traffic - locate
+  // table must be populated before any Add/Delete referencing it arrives.
   {
     int fd = socket(AF_PACKET, SOCK_RAW, htons(kEtherType));
     sockaddr_ll addr{};
@@ -165,44 +162,63 @@ int main(int argc, char** argv) {
   }
 
   const std::vector<int> quiet_cores = cputopo::pick_cpus(threads);
-
-  tf::Executor executor(static_cast<size_t>(threads));
   std::atomic<bool> stop{false};
-  std::vector<std::future<uint64_t>> futures;
-  futures.reserve(static_cast<size_t>(threads));
 
-  for (int t = 0; t < threads; ++t) {
-    const int cpu = t < static_cast<int>(quiet_cores.size()) ? quiet_cores[static_cast<size_t>(t)] : -1;
-    futures.push_back(executor.async([&, cpu]() -> uint64_t {
-      cputopo::pin_this_thread(cpu);
-      int fd = socket(AF_PACKET, SOCK_RAW, htons(kEtherType));
-      sockaddr_ll addr{};
-      addr.sll_family = AF_PACKET;
-      addr.sll_ifindex = ifindex;
-      addr.sll_halen = 6;
-      memcpy(addr.sll_addr, dst, 6);
-      uint64_t sent = 0;
-      while (!stop.load(std::memory_order_relaxed)) {
-        sendto(fd, frame.data(), frame.size(), 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-        ++sent;
-      }
-      close(fd);
-      return sent;
-    }));
-  }
-
-  usleep(static_cast<useconds_t>(duration * 1e6));
-  stop.store(true, std::memory_order_relaxed);
+  auto worker = [&](int cpu) -> uint64_t {
+    cputopo::pin_this_thread(cpu);
+    int fd = socket(AF_PACKET, SOCK_RAW, htons(kEtherType));
+    sockaddr_ll addr{};
+    addr.sll_family = AF_PACKET;
+    addr.sll_ifindex = ifindex;
+    addr.sll_halen = 6;
+    memcpy(addr.sll_addr, dst, 6);
+    uint64_t sent = 0;
+    while (!stop.load(std::memory_order_relaxed)) {
+      sendto(fd, frame.data(), frame.size(), 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+      ++sent;
+    }
+    close(fd);
+    return sent;
+  };
 
   uint64_t total_frames = 0;
-  for (auto& f : futures) total_frames += f.get();
+
+  if (engine == "taskflow") {
+    // Threads are long-lived (run for the whole `duration`), not
+    // respawned per unit of work - unlike parallel_decode_bench.cpp's
+    // fork-per-rep comparison, launch overhead here is a 1-time cost, so
+    // raw std::thread and Taskflow's executor are expected to tie. See
+    // PERFORMANCE.md for the measured numbers confirming that.
+    tf::Executor executor(static_cast<size_t>(threads));
+    std::vector<std::future<uint64_t>> futures;
+    futures.reserve(static_cast<size_t>(threads));
+    for (int t = 0; t < threads; ++t) {
+      const int cpu = t < static_cast<int>(quiet_cores.size()) ? quiet_cores[static_cast<size_t>(t)] : -1;
+      futures.push_back(executor.async([&, cpu]() { return worker(cpu); }));
+    }
+    usleep(static_cast<useconds_t>(duration * 1e6));
+    stop.store(true, std::memory_order_relaxed);
+    for (auto& f : futures) total_frames += f.get();
+  } else {
+    std::vector<std::thread> pool;
+    pool.reserve(static_cast<size_t>(threads));
+    std::vector<uint64_t> counts(static_cast<size_t>(threads), 0);
+    for (int t = 0; t < threads; ++t) {
+      const int cpu = t < static_cast<int>(quiet_cores.size()) ? quiet_cores[static_cast<size_t>(t)] : -1;
+      pool.emplace_back([&, t, cpu]() { counts[static_cast<size_t>(t)] = worker(cpu); });
+    }
+    usleep(static_cast<useconds_t>(duration * 1e6));
+    stop.store(true, std::memory_order_relaxed);
+    for (auto& th : pool) th.join();
+    for (uint64_t c : counts) total_frames += c;
+  }
 
   const uint64_t total_orders = total_frames * static_cast<uint64_t>(msgs_per_frame);
   fprintf(stderr,
-          "sent %llu frames, %llu orders, %d msgs/frame, %d threads, "
+          "sent %llu frames, %llu orders, %d msgs/frame, %d threads (%s), "
           "%.1f frames/s aggregate, EtherType 0x%04x, dst %s\n",
           static_cast<unsigned long long>(total_frames),
-          static_cast<unsigned long long>(total_orders), msgs_per_frame, threads,
+          static_cast<unsigned long long>(total_orders), msgs_per_frame, threads, engine.c_str(),
           static_cast<double>(total_frames) / duration, kEtherType, dst_mac_str.c_str());
   return 0;
 }
