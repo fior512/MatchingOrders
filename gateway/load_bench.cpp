@@ -2,8 +2,10 @@
 // have: gateway_smoketest.cpp is a fixed 8-step correctness sequence, not
 // a throughput measurement. This drives N real TCP connections against a
 // running gateway at max rate for a fixed duration and reports
-// accepted/rejected/filled counts plus orders/s - the number "production
-// benchmark" actually needs to mean something concrete against.
+// accepted/rejected/filled counts, orders/s, and New Order -> Ack latency
+// percentiles (p50/p90/p99/p99.9/p99.99, same convention as score.cpp) -
+// throughput alone hides tail latency, which is what actually matters for
+// a real order-entry path under load.
 //
 // Usage: start `gateway <port> <walpath>` first, then
 //   bench_gateway_load <port> [numConnections] [durationSec]
@@ -29,12 +31,14 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -53,6 +57,12 @@ std::atomic<long long> gRejects{0};
 std::atomic<long long> gExecutions{0};
 std::atomic<long long> gCancelAcks{0};
 
+// New Order -> Ack latency, all connections pooled. Each connection
+// appends only its own thread-local samples, 1 lock per connection at
+// join time, not per order - the hot send/recv path stays lock-free.
+std::mutex gLatencyMutex;
+std::vector<int64_t> gLatenciesNs;
+
 int connectLoopback(int port) {
   const int fd = socket(AF_INET, SOCK_STREAM, 0);
   sockaddr_in addr{};
@@ -68,7 +78,16 @@ int connectLoopback(int port) {
   return fd;
 }
 
-void writerThread(int fd, int connIdx, std::atomic<int>* inFlight) {
+using Clock = std::chrono::steady_clock;
+
+// sendTs[clientOrderId % kWindow]: safe to reuse a slot without locking.
+// Acks for 1 connection arrive FIFO (the gateway stages/commits/acks a
+// session's own commands in the order it read them off that session's
+// TCP stream), and the writer never has more than kWindow orders
+// in-flight, so order N's slot can only be reused for order N+kWindow
+// once inFlight has room again - which given FIFO acking means order N
+// itself has already been acked and its slot already read.
+void writerThread(int fd, int connIdx, std::atomic<int>* inFlight, Clock::time_point* sendTs) {
   const char* symbol = kSymbols[connIdx % 4];
   uint32_t clientOrderId = 0;
   uint8_t out[gw::kNewOrderLen + 2];
@@ -84,6 +103,7 @@ void writerThread(int fd, int connIdx, std::atomic<int>* inFlight) {
     m.size = 5;                                          // small, fixed: under every cap
     m.clientOrderId = ++clientOrderId;
     gw::encode_new_order(out, m);
+    sendTs[m.clientOrderId % kWindow] = Clock::now();
     const ssize_t n = send(fd, out, sizeof(out), 0);
     if (n <= 0) break;
     inFlight->fetch_add(1, std::memory_order_relaxed);
@@ -91,9 +111,10 @@ void writerThread(int fd, int connIdx, std::atomic<int>* inFlight) {
   }
 }
 
-void readerThread(int fd, std::atomic<int>* inFlight) {
+void readerThread(int fd, std::atomic<int>* inFlight, const Clock::time_point* sendTs) {
   uint8_t buf[65536];
   size_t have = 0;
+  std::vector<int64_t> latenciesNs;
   while (!gStop.load(std::memory_order_relaxed)) {
     const ssize_t n = recv(fd, buf + have, sizeof(buf) - have, 0);
     if (n <= 0) {
@@ -107,6 +128,10 @@ void readerThread(int fd, std::atomic<int>* inFlight) {
       if (have - pos < 2u + len) break;
       const uint8_t type = buf[pos + 2];
       if (type == gw::kAck) {
+        const gw::AckMsg ack = gw::decode_ack(buf + pos + 2);
+        const auto elapsed = Clock::now() - sendTs[ack.clientOrderId % kWindow];
+        latenciesNs.push_back(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
         gAcks.fetch_add(1, std::memory_order_relaxed);
         inFlight->fetch_sub(1, std::memory_order_relaxed);
       } else if (type == gw::kReject) {
@@ -124,6 +149,8 @@ void readerThread(int fd, std::atomic<int>* inFlight) {
       have -= pos;
     }
   }
+  std::lock_guard<std::mutex> lock(gLatencyMutex);
+  gLatenciesNs.insert(gLatenciesNs.end(), latenciesNs.begin(), latenciesNs.end());
 }
 
 }  // namespace
@@ -141,10 +168,16 @@ int main(int argc, char** argv) {
   for (int i = 0; i < numConnections; ++i) fds.push_back(connectLoopback(port));
 
   std::vector<std::atomic<int>> inFlight(static_cast<size_t>(numConnections));
+  // 1 ring per connection, kWindow slots: sized for the in-flight cap,
+  // see writerThread's comment on why reuse without locking is safe.
+  std::vector<std::vector<Clock::time_point>> sendTs(
+      static_cast<size_t>(numConnections), std::vector<Clock::time_point>(kWindow));
   const auto t0 = std::chrono::steady_clock::now();
   for (int i = 0; i < numConnections; ++i) {
-    threads.emplace_back(readerThread, fds[static_cast<size_t>(i)], &inFlight[static_cast<size_t>(i)]);
-    threads.emplace_back(writerThread, fds[static_cast<size_t>(i)], i, &inFlight[static_cast<size_t>(i)]);
+    threads.emplace_back(readerThread, fds[static_cast<size_t>(i)], &inFlight[static_cast<size_t>(i)],
+                          sendTs[static_cast<size_t>(i)].data());
+    threads.emplace_back(writerThread, fds[static_cast<size_t>(i)], i, &inFlight[static_cast<size_t>(i)],
+                          sendTs[static_cast<size_t>(i)].data());
   }
 
   std::this_thread::sleep_for(std::chrono::seconds(durationSec));
@@ -170,6 +203,24 @@ int main(int argc, char** argv) {
   printf("cancelacks: %12lld\n", cancelAcks);
   if (sent > 0) {
     printf("ack rate:   %.1f%% of sent\n", 100.0 * static_cast<double>(acks) / static_cast<double>(sent));
+  }
+
+  // New Order -> Ack latency, real round trip through the whole wired
+  // pipeline: TCP recv, decode, risk checks, WAL commit+fsync, submit,
+  // match, ack encode, TCP send. Same percentile set as score.cpp.
+  if (!gLatenciesNs.empty()) {
+    std::sort(gLatenciesNs.begin(), gLatenciesNs.end());
+    const size_t n = gLatenciesNs.size();
+    const int64_t p50 = gLatenciesNs[n / 2];
+    const int64_t p90 = gLatenciesNs[(n * 90) / 100];
+    const int64_t p99 = gLatenciesNs[(n * 99) / 100];
+    const int64_t p999 = gLatenciesNs[(n * 999) / 1000];
+    const int64_t p9999 = gLatenciesNs[std::min(n - 1, (n * 9999) / 10000)];
+    printf("\nNew Order -> Ack latency (%zu samples):\n", n);
+    printf("  p50 %lld us | p90 %lld us | p99 %lld us | p99.9 %lld us | p99.99 %lld us\n",
+           static_cast<long long>(p50) / 1000, static_cast<long long>(p90) / 1000,
+           static_cast<long long>(p99) / 1000, static_cast<long long>(p999) / 1000,
+           static_cast<long long>(p9999) / 1000);
   }
   return 0;
 }
