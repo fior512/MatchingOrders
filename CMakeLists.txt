@@ -59,6 +59,10 @@ set(BENCH_SHARDED_SRCS engine/order_book.cpp sharding/bench.cpp)
 # Weighted (LPT) vs hash symbol placement under skewed per-symbol volume.
 # See shard.h's registerSymbolsWeighted() and PERFORMANCE.md.
 set(BENCH_LIQUIDITY_SRCS engine/order_book.cpp sharding/liquidity_bench.cpp)
+# MPI vs shard.h's shared-memory design, same box first (MPI's real fit is
+# multi-machine, see PERFORMANCE.md's "Multi-VM sharding" TODO item).
+find_package(MPI QUIET)
+set(BENCH_MPI_SRCS engine/order_book.cpp sharding/mpi_bench.cpp)
 # Decode-only harness: no engine, no queue. Answers whether wire-protocol
 # decode cost dwarfs enqueue cost, before an ingestion module exists.
 set(BENCH_INGEST_SRCS ingest/decode_bench.cpp)
@@ -117,6 +121,13 @@ add_executable(test ${TEST_SRCS})
 add_executable(score ${SCORE_SRCS})
 add_executable(bench_engine ${BENCH_SRCS})
 add_executable(bench_sharded ${BENCH_SHARDED_SRCS})
+
+if(MPI_FOUND)
+  add_executable(bench_mpi ${BENCH_MPI_SRCS})
+  target_link_libraries(bench_mpi PRIVATE MPI::MPI_CXX)
+else()
+  message(STATUS "MPI not found, skipping bench_mpi")
+endif()
 add_executable(bench_liquidity ${BENCH_LIQUIDITY_SRCS})
 target_link_libraries(bench_liquidity pthread)
 add_executable(bench_ingest ${BENCH_INGEST_SRCS})

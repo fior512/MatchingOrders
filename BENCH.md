@@ -23,6 +23,7 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 | `bench_engine` | `engine/bench.cpp` | matching only, no I/O | `./build/bench_engine` |
 | `bench_sharded` | `sharding/bench.cpp` | multi-core scaling, producer/shard ratios | `./build/bench_sharded` |
 | `bench_liquidity` | `sharding/liquidity_bench.cpp` | LPT vs hash symbol placement under skewed volume | `./build/bench_liquidity` |
+| `bench_mpi` | `sharding/mpi_bench.cpp` | MPI vs shard.h shared-memory design, same box | `mpirun -np <workers+1> ./build/bench_mpi [replays]` |
 
 ## Ingestion (ITCH-modeled wire format)
 
