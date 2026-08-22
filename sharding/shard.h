@@ -103,7 +103,7 @@ class Shard {
   void flush(uint32_t laneId) {
     Lane& lane = laneOf(laneId);
     if (lane.count == 0) return;
-    while (!lane.queue.publish(lane.batch, lane.count)) std::this_thread::yield();
+    while (!lane.queue.publish(lane.batch, lane.count)) cputopo::spin_pause();
     lane.pushed.fetch_add(lane.count, std::memory_order_relaxed);
     lane.count = 0;
   }
@@ -116,7 +116,7 @@ class Shard {
     uint64_t target = default_.pushed.load(std::memory_order_acquire);
     for (const auto& l : lanes_) target += l->pushed.load(std::memory_order_acquire);
     while (processed_.load(std::memory_order_acquire) != target) {
-      std::this_thread::yield();
+      cputopo::spin_pause();
     }
   }
 
@@ -132,10 +132,19 @@ class Shard {
   }
 
   // Drains every lane's queued commands, then stops the worker.
+  //
+  // running_ must be a release store here, acquire-loaded in run(): it's
+  // the only synchronization between "everything's been flush()'d" and
+  // run()'s termination check. Root-caused via TODO 18: relaxed/relaxed
+  // let run() observe running_==false before a lane's just-flushed
+  // commands were visible to it - real data loss (processed_ short of
+  // pushed by exactly 1 shard's last partial batch), not a timing
+  // flake. sched_yield()'s syscall boundary (a full fence) was masking
+  // this; cputopo::spin_pause() (plain PAUSE, no fence) exposed it.
   void stop() {
     flush(0);
     for (uint32_t i = 1; i <= lanes_.size(); ++i) flush(i);
-    running_.store(false, std::memory_order_relaxed);
+    running_.store(false, std::memory_order_release);
     if (worker_.joinable()) worker_.join();
   }
 
@@ -187,12 +196,25 @@ class Shard {
 #endif
     t_currentShard = this;
     Command buf[kBatchSize];
+    // stopping latches true the iteration running_'s acquire-load first
+    // observes false. That load synchronizes-with stop()'s release-store,
+    // so this loop's *next* drain pass (sequenced-after the acquire) is
+    // guaranteed to see every command flush()'d before stop() was called
+    // - even ones the drain earlier in *this* iteration (sequenced-before
+    // the acquire) might have missed. Without this extra pass, a
+    // relaxed/relaxed running_ (or breaking immediately on stopping) can
+    // exit with commands still unprocessed: root-caused via TODO 18.
+    bool stopping = false;
     for (;;) {
       bool any = drainLane(default_, buf);
       for (const auto& l : lanes_) any = drainLane(*l, buf) || any;
       if (any) continue;  // keep draining before checking running_
-      if (!running_.load(std::memory_order_relaxed)) break;
-      std::this_thread::yield();
+      if (stopping) break;  // already re-drained once after the acquire, empty for real
+      if (!running_.load(std::memory_order_acquire)) {
+        stopping = true;
+        continue;
+      }
+      cputopo::spin_pause();
     }
   }
 
