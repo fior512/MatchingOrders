@@ -97,21 +97,28 @@ struct Shared {
   Window w;
 };
 
+/* Bursts of kBurstSize, not 1-at-a-time: DPDK's whole cost model assumes
+   amortizing the tx_burst/rx_burst call over many mbufs, same reason
+   real NIC drivers batch descriptor rings. rte_pktmbuf_alloc_bulk pulls
+   kBurstSize mbufs from the pool in 1 call instead of kBurstSize calls,
+   same amortization on the allocator side. */
 int producer_fn(void* arg) {
   Shared& s = *static_cast<Shared*>(arg);
   int seq = 0;
   bool first = true;
+  rte_mbuf* bufs[kBurstSize];
   while (!s.stop.load(std::memory_order_relaxed)) {
-    rte_mbuf* m = rte_pktmbuf_alloc(s.pool);
-    if (!m) continue;
-    uint8_t* data = rte_pktmbuf_mtod(m, uint8_t*);
-    const size_t len = build_frame(data, first, seq);
-    first = false;
-    m->data_len = static_cast<uint16_t>(len);
-    m->pkt_len = static_cast<uint16_t>(len);
-    rte_mbuf* bufs[1] = {m};
-    if (rte_eth_tx_burst(s.port_id, 0, bufs, 1) == 0) rte_pktmbuf_free(m);
-    seq += kMsgsPerFrame;
+    if (rte_pktmbuf_alloc_bulk(s.pool, bufs, kBurstSize) != 0) continue;
+    for (uint16_t i = 0; i < kBurstSize; ++i) {
+      uint8_t* data = rte_pktmbuf_mtod(bufs[i], uint8_t*);
+      const size_t len = build_frame(data, first, seq);
+      first = false;
+      bufs[i]->data_len = static_cast<uint16_t>(len);
+      bufs[i]->pkt_len = static_cast<uint16_t>(len);
+      seq += kMsgsPerFrame;
+    }
+    const uint16_t sent = rte_eth_tx_burst(s.port_id, 0, bufs, kBurstSize);
+    for (uint16_t i = sent; i < kBurstSize; ++i) rte_pktmbuf_free(bufs[i]);
   }
   return 0;
 }
