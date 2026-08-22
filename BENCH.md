@@ -2,7 +2,7 @@
 
 Build: `make` (wraps `cmake -G Ninja -B build && ninja -C build`). Every binary lands in `build/`.
 
-`-DBENCH_NETWORK=OFF` skips every target that opens a real socket (UDP/TCP/DPDK NIC) — useful on a bad link, or to sanity-check the non-network tier alone:
+`-DBENCH_NETWORK=OFF` skips every target that opens a real socket (UDP/TCP/DPDK NIC). Useful on a bad link, or to sanity-check the non-network tier alone:
 
 ```
 cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
@@ -12,7 +12,7 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 
 | target | source | run |
 |---|---|---|
-| `test` | `harness/test.cpp` | `./build/test` — 14/14 expected |
+| `test` | `harness/test.cpp` | `./build/test` (14/14 expected) |
 | `gateway_smoketest` [net] | `gateway/gateway_smoketest.cpp` | run `gateway` first, then `./build/gateway_smoketest` |
 
 ## Matching engine
@@ -37,9 +37,9 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 
 | target | source | measures | run |
 |---|---|---|---|
-| `bench_dpdk_ring` | `dpdk/ring.cpp` | DPDK's own software-path cost, no NIC, no network (`net_ring` vdev) | `./build/bench_dpdk_ring` — no sudo, no setup |
+| `bench_dpdk_ring` | `dpdk/ring.cpp` | DPDK's own software-path cost, no NIC, no network (`net_ring` vdev) | `./build/bench_dpdk_ring` (no sudo, no setup) |
 | `bench_dpdk_rx` [net] | `dpdk/rx.cpp` | real NIC RX under DPDK | needs a NIC bound to `vfio-pci` + a 2nd machine sending traffic. See PERFORMANCE.md's DPDK section for the full unblock steps. `sudo ./build/bench_dpdk_rx -l 0-1 -n 4 -a <pci addr> --` |
-| — | `itch_traffic_gen` | companion sender for `bench_dpdk_rx` | run from a **different** machine on the same L2 segment: `sudo ./itch_traffic_gen --iface <nic> --dst-mac <target NIC MAC> --duration 5` |
+| n/a | `itch_traffic_gen` | companion sender for `bench_dpdk_rx` | run from a **different** machine on the same L2 segment: `sudo ./itch_traffic_gen --iface <nic> --dst-mac <target NIC MAC> --duration 5` |
 
 Both DPDK targets only build if `libdpdk` is found via `pkg-config`.
 
@@ -47,7 +47,7 @@ Both DPDK targets only build if `libdpdk` is found via `pkg-config`.
 
 | target | source | run |
 |---|---|---|
-| `gateway` [net] | `gateway/gateway.cpp` | `./build/gateway` — TCP order-entry, 4 demo symbols |
+| `gateway` [net] | `gateway/gateway.cpp` | `./build/gateway` (TCP order-entry, 4 demo symbols) |
 | `bench_gateway_load` [net] | `gateway/load_bench.cpp` | sustained-load client against a running `gateway` |
 
 ## Durability
