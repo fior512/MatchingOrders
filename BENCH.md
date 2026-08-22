@@ -48,7 +48,7 @@ Both DPDK targets only build if `libdpdk` is found via `pkg-config`.
 | target | source | run |
 |---|---|---|
 | `gateway` [net] | `gateway/gateway.cpp` | `./build/gateway` (TCP order-entry, 4 demo symbols) |
-| `bench_gateway_load` [net] | `gateway/load_bench.cpp` | sustained-load client against a running `gateway` |
+| `bench_gateway_load` [net] | `gateway/load_bench.cpp` | sustained-load client against a running `gateway`, throughput plus New Order to Ack latency percentiles |
 
 ## Durability
 

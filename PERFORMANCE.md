@@ -629,6 +629,18 @@ Clean, matched-duration comparison after the fix. 8 connections, 10s, both runs,
 | acked | 887,827 (99.9%) | 1,041,238 (100.0%) | |
 | **throughput** | **88.7K orders/s** | **104.1K orders/s** | **-14.8%** |
 
+## Gateway latency percentiles, real wired pipeline
+
+Throughput alone hides tail latency. `bench_gateway_load.cpp` now times every New Order to its Ack (real round trip: TCP recv, decode, risk checks, WAL commit+fsync, submit, match, ack encode, TCP send), not just counts. Per-connection ring buffer of send timestamps keyed by `clientOrderId % kWindow`, matched against the decoded Ack's `clientOrderId`. Same percentile set as `score.cpp`.
+
+8 connections, 10s, current `spin_pause()`-fixed `shard.h` (see the idle-spin section above):
+
+| tried | why | result | kept |
+|---|---|---|---|
+| add latency tracking to `bench_gateway_load.cpp`, `gw::decode_ack()` added | throughput-only hid whether the pipeline has a long tail under load | p50 4.1-4.6ms, p90 5.9-6.5ms, p99 9.1-11.7ms, p99.9 15.5-36.3ms, p99.99 50-61ms, sync=1 vs sync=0 (3 runs, both settings) | yes |
+
+Sync vs no-sync tail is close (p50 4.3ms sync=1 vs 4.6ms sync=0, p99 9.1-11.7ms either way), not the 14.8% throughput gap repeated in latency terms. Consistent with the queueing math: 8 connections x 64-order window = 512 max in-flight, at ~100K acks/s that alone predicts ~5ms of queueing delay before `fdatasync` cost even enters, and the measured p50 lands right there. The window cap, not durability, is the dominant term in this number. `./build/test` (14/14) and `gateway_smoketest` (8/8 checks) both confirmed clean after the change.
+
 Real durability cost under real load (windowed TCP traffic, natural per-epoll-iteration batch sizes, all 4 risk checks active, arena no longer a factor) is much smaller than `bench_wal.cpp`'s isolated batch=1 number (0.64 M/s) suggested. Real traffic's natural commit batches are large enough to amortize the sync well past the pathological unbatched case. The isolated benchmark answers "what if batching were bad"; this answers what it actually costs here, without an asterisk.
 
 Advisor was asked for direction on the SIGINT/backlog finding specifically and was temporarily unavailable at that point in the session. Proceeded on direct code inspection (confirmed the `openOrders`-growth root cause before fixing the harness) rather than guessing, then re-consulted once reachable again for the arena-cap fix.

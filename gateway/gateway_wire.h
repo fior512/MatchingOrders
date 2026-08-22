@@ -119,6 +119,13 @@ inline void encode_ack(uint8_t* out, const AckMsg& m) {
   put_u64(out + 7, m.exchangeOrderId);
 }
 
+inline AckMsg decode_ack(const uint8_t* body) {
+  AckMsg m;
+  m.clientOrderId = get_u32(body + 1);
+  m.exchangeOrderId = get_u64(body + 5);
+  return m;
+}
+
 // Outbound: Reject.
 struct RejectMsg {
   uint32_t clientOrderId;
