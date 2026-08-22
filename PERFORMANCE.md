@@ -17,7 +17,7 @@ Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. No `isolcpus`/`nohz
 
 | | upstream | this fork |
 |---|---|---|
-| order arena | 7 `std::vector` | fixed static arrays, 1 arena |
+| order arena | 7 `std::vector` | 3 fixed static arrays (`size_`/`trader_`/`next_`), split by field |
 | price level head/tail | separate fields | 1 interleaved 8-byte `Level` |
 | touched-list | `push_back` + capacity check | array + counter |
 
@@ -31,7 +31,15 @@ Cause of upstream's 0.173 miss/order (2.2 MB working set, should not miss): 7 in
 | branch-misses/order | baseline | measured | -50% |
 | IPC | 1.66 | 1.88 | +13% |
 
-Cycles fall faster than instructions, IPC rises: memory-stall removal, not code trimming. Counterexample to "SoA always wins": `size_`/`trader_`/`next_` read together per-id, 1 interleaved arena beats splitting them.
+Cycles fall faster than instructions, IPC rises: memory-stall removal, not code trimming.
+
+**Checked later, corrected here: interleaving `size_`/`trader_`/`next_` into 1 `OrderEntry` struct (same idea as `Level`'s head/tail) was tried and measured, not just assumed.**
+
+| tried | why | result | kept |
+|---|---|---|---|
+| 1 `OrderEntry{size, next, trader}` struct array replacing 3 separate arrays | same principle as `Level`'s head/tail merge, all 3 fields read together per id in the match loop | instructions/order 33.11 to 35.08, cache-miss/order 0.007 to 0.025 to 0.031, worse on both. `./build/test` still 14/14, correctness unaffected | no, reverted |
+
+Why it lost: this feed's FIFO chains land on near-sequential order ids (ids increment on submit, chained within a price level in submit order). The old 4-byte-per-field arrays pack 16 entries per 64-byte cache line, so a near-sequential `next` walk gets long free runs from the hardware prefetcher. The interleaved 12-byte struct packs only 5.33 entries per line, a real loss for this access pattern, not a gain. `Level`'s merge still wins: head/tail have no such sequential-array-scan alternative, they are always a random-access single-record lookup by price.
 
 ## Harness (score.cpp): 3 bugs, not engine bugs
 
