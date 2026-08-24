@@ -691,7 +691,29 @@ First pass: `watchcub` profile had reverted (governor back to `powersave`), coul
 
 8 connections: throughput ties. epoll p50 lower (71-72us vs 100us). 128 connections: epoll ~10% higher throughput, tighter variance. io_uring swings more (1.72-1.87 M/s), tail spiked once (p99.9 53.6ms vs epoll 11.8ms, not reproduced on repeat).
 
-Not "io_uring doesn't work here". This implementation doesn't win. Single-shot recv pays a full rearm per read, same cost shape as epoll, plus io_uring's own ring bookkeeping on top. Batching only pays off when `io_uring_submit()` covers many ops. At 8-128 connections that batch may be too small. Multishot recv/accept (1 armed request, many completions, no rearm) is the next attempt. Not built this round.
+Not "io_uring doesn't work here". This implementation doesn't win. Single-shot recv pays a full rearm per read, same cost shape as epoll, plus io_uring's own ring bookkeeping on top. Batching only pays off when `io_uring_submit()` covers many ops. At 8-128 connections that batch may be too small.
+
+## Multishot recv/accept, built and measured: worse, not better
+
+`gateway/io_bench_uring_multishot.cpp`: `io_uring_prep_multishot_accept` + `io_uring_prep_recv_multishot` with a provided-buffer ring (`io_uring_setup_buf_ring`, 4096 x 4096-byte buffers). 1 armed accept and 1 armed recv per connection produce many completions each, no rearm SQE between them.
+
+First version was badly broken, caught before trusting any number:
+
+| tried | why | result | kept |
+|---|---|---|---|
+| 1 `sendBuf` member per session, reassigned on each new ack batch | simplest first cut | ack rate 1.5-2.3%. Multishot recv fires bursty completions: 2 recv completions for 1 session inside 1 batch overwrites the pending send's buffer while an in-flight `io_uring_prep_send` SQE still points at it. Use-after-free, not a rare race, hit on the very first real load test | no, real bug |
+| per-session send queue (`std::vector<std::vector<uint8_t>>`), 1 send in flight at a time, next queued send kicked off on completion | fixes the use-after-free: no buffer gets reassigned while referenced by an in-flight SQE | ack rate 99.8-100% | yes |
+
+Correctness fixed. Throughput is not:
+
+| connections | epoll | io_uring single-shot | io_uring multishot |
+|---|---|---|---|
+| 8 | 1.93 M/s | 1.92-1.94 M/s | 0.26 M/s |
+| 128 | 1.78-1.96 M/s (avg 1.87 fixed clocks) | 1.57-1.87 M/s | 0.44-0.51 M/s |
+
+Multishot is 4-7x slower than both epoll and the single-shot io_uring version, at every connection count tested, not just under heavy concurrency. Reproduced 3 separate runs. Not root-caused further this round: likely candidate is the provided-buffer ring's per-message bookkeeping (`io_uring_buf_ring_add`/`_advance`, a release-store with a memory barrier, once per ~18-byte message) outweighing the rearm savings when each read carries only 1-2 small messages, not enough volume per armed request to amortize the cost multishot is supposed to hide. Stated as a plausible cause, not confirmed.
+
+Multishot recv/accept, as built here, is a real measured loss, not untested headroom. `io_bench_uring.cpp` (single-shot) stays the best io_uring attempt this session; epoll still wins overall.
 
 ## Gateway latency percentiles, real wired pipeline
 
