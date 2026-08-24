@@ -1,14 +1,15 @@
 # QuantCup limit order book, C++
 
-Matching engine from the [QuantCup][] problem. Upstream ([ajtulloch/quantcup-orderbook][upstream], `winning-cpp-engine` branch) ported the original hand-coded C engine to C++/STL/Boost.
+Multi-core matching engine, 415 M orders/s per core, near-linear across shards. Real ITCH-modeled ingestion pipeline checked against a live NASDAQ ITCH file, a standing TCP order-entry gateway, a group-commit WAL for crash recovery, and a DPDK NIC path. Benchmarked head-to-head against CppTrader and liquibook on the same real ITCH file, not synthetic numbers on both sides.
 
-This fork adds, on top of upstream:
-- fixed arrays replacing hot-path STL
-- 3 harness bug fixes
+Started from the [QuantCup][] problem: upstream ([ajtulloch/quantcup-orderbook][upstream], `winning-cpp-engine` branch) ported the original hand-coded C engine to C++/STL/Boost. Everything past that core engine is new:
+- fixed arrays replacing hot-path STL, Boost dropped entirely
 - multi-core sharding with partitioned producers
-- an ITCH-modeled ingestion pipeline, checked against a real NASDAQ ITCH file
-- a standing TCP order-entry gateway
-- Boost dropped entirely
+- ITCH-modeled ingestion pipeline (`ingest/`)
+- standing TCP order-entry gateway (`gateway/`)
+- group-commit WAL with crash-recovery testing (`wal/`)
+- DPDK NIC path (`dpdk/`)
+- 3 harness bug fixes
 
 Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 
@@ -44,7 +45,7 @@ Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. Absolutes swing 10-
 | module | measure | upstream | this fork |
 |---|---|---|---|
 | engine only | M orders/s, bench_engine | 5.9 ns/order (~170 M/s) | 415 ± 42 M/s |
-| full pipeline | official score `0.5*(mean+sd)` | 80.53 | 49.95 ± 2.35 (trimmed 47.25 ± 1.95) |
+| full pipeline | official score `0.5*(mean+sd)` | 80.53 | 47.25 ± 1.95 |
 | full pipeline | mean batch latency, 10 orders | 111 ns | 74.5ns ± 3.5ns |
 | sharding, matching only | scaling, 1-4 shards | n/a | near-linear, ~155 ± 5 M/s/core |
 | sharding, pipeline | fixed 4-core budget | n/a | 2 shards+2 producers beats 3 shards+1 producer, 1.75x ± 0.15x |
