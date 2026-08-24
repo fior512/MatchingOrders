@@ -120,6 +120,16 @@ set(ITCH_TRAFFIC_GEN_SRCS tools/itch_traffic_gen.cpp)
 # Same-workload comparator: raw std::thread vs OpenMP vs Taskflow on ITCH
 # decode (compute-bound, not link-bound). See PERFORMANCE.md.
 set(PARALLEL_DECODE_BENCH_SRCS ingest/parallel_decode_bench.cpp)
+# epoll vs io_uring, same minimal order-entry protocol, no WAL/risk-checks/
+# matching - isolates the network I/O layer's cost, not the real gateway
+# (see gateway/io_bench_epoll.cpp's header comment). Driven by the
+# existing bench_gateway_load client, unmodified.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(URING QUIET liburing)
+endif()
+set(IO_BENCH_EPOLL_SRCS gateway/io_bench_epoll.cpp)
+set(IO_BENCH_URING_SRCS gateway/io_bench_uring.cpp)
 
 add_executable(test ${TEST_SRCS})
 add_executable(self_trade_test ${SELF_TRADE_TEST_SRCS})
@@ -169,6 +179,16 @@ if(BENCH_NETWORK)
     target_compile_options(bench_parallel_decode PRIVATE -std=c++20)
   else()
     message(STATUS "Taskflow and/or OpenMP not found, skipping bench_parallel_decode")
+  endif()
+
+  add_executable(io_bench_epoll ${IO_BENCH_EPOLL_SRCS})
+
+  if(URING_FOUND)
+    add_executable(io_bench_uring ${IO_BENCH_URING_SRCS})
+    target_include_directories(io_bench_uring PRIVATE ${URING_INCLUDE_DIRS})
+    target_link_libraries(io_bench_uring PRIVATE ${URING_LIBRARIES})
+  else()
+    message(STATUS "liburing not found via pkg-config, skipping io_bench_uring")
   endif()
 else()
   message(STATUS "BENCH_NETWORK=OFF: skipping bench_ingest_rx, bench_pipeline, gateway, gateway_smoketest, bench_gateway_load, itch_traffic_gen")

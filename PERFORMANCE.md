@@ -671,6 +671,27 @@ Unexpected side effect, measured not assumed: `bench_engine`'s `instructions/ord
 
 No notification path exists for the affected session's cancelled resting order (same gap the position-limit approximation already names: `t_execution` carries no order id). Stated, not hidden.
 
+## io_uring vs epoll, isolated network I/O layer
+
+Gateway is syscall-bound, not compute-bound. `io_uring` named as a lever, never tried before now. Built 2 standalone comparators, `gateway.cpp` untouched: `gateway/io_bench_epoll.cpp`, `gateway/io_bench_uring.cpp`. Same order-entry wire protocol. No WAL, no risk checks, no matching engine. Isolates the network I/O layer only. Driven by the existing `bench_gateway_load.cpp` client, unmodified.
+
+`io_bench_uring.cpp`: single-shot (non-multishot) `io_uring_prep_recv`/`_send`. 1 SQE per op. Batched into 1 `io_uring_submit()` per drained completion batch, not 1 syscall per op.
+
+Environment note: `watchcub` profile had reverted (governor back to `powersave`) partway through this measurement, could not reapply without root. Used interleaved A/B (alternate binaries, not sequential batches) to control for it.
+
+| connections | epoll (M orders/s) | io_uring (M orders/s) | epoll p50 | io_uring p50 |
+|---|---|---|---|---|
+| 8, 2 runs each | 1.93, 1.93 | 1.94, 1.92 | 71-72us | 100us |
+| 128, 3 epoll / 4 uring runs | 1.89, 1.88, 2.11 (avg 1.96) | 1.72, 1.87, 1.73, 1.79 (avg 1.78) | 2.3-2.8ms | 2.8-3.3ms |
+
+| tried | why | result | kept |
+|---|---|---|---|
+| single-shot recv/send, submit-batched per completion drain | standard io_uring pattern, real batching | epoll ties or beats it at every connection count | no, not shipped |
+
+8 connections: throughput ties. epoll p50 lower (71-72us vs 100us). 128 connections: epoll ~10% higher throughput, tighter variance. io_uring swings more (1.72-1.87 M/s), tail spiked once (p99.9 53.6ms vs epoll 11.8ms, not reproduced on repeat).
+
+Not "io_uring doesn't work here". This implementation doesn't win. Single-shot recv pays a full rearm per read, same cost shape as epoll, plus io_uring's own ring bookkeeping on top. Batching only pays off when `io_uring_submit()` covers many ops. At 8-128 connections that batch may be too small. Multishot recv/accept (1 armed request, many completions, no rearm) is the next attempt. Not built this round.
+
 ## Gateway latency percentiles, real wired pipeline
 
 Throughput alone hides tail latency. `bench_gateway_load.cpp` now times every New Order to its Ack (real round trip: TCP recv, decode, risk checks, WAL commit+fsync, submit, match, ack encode, TCP send), not just counts. Per-connection ring buffer of send timestamps keyed by `clientOrderId % kWindow`, matched against the decoded Ack's `clientOrderId`. Same percentile set as `score.cpp`.
