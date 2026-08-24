@@ -1,5 +1,7 @@
 # Benchmarks
 
+Overview: [README.md](README.md). Full methodology, every experiment, results: [PERFORMANCE.md](PERFORMANCE.md).
+
 Build: `make` (wraps `cmake -G Ninja -B build && ninja -C build`). Every binary lands in `build/`.
 
 `-DBENCH_NETWORK=OFF` skips every target that opens a real socket (UDP/TCP/DPDK NIC). Useful on a bad link, or to sanity-check the non-network tier alone:
@@ -14,7 +16,7 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 |---|---|---|
 | `test` | `harness/test.cpp` | `./build/test` (14/14 expected) |
 | `self_trade_test` | `harness/self_trade_test.cpp` | `./build/self_trade_test` (6/6 expected) |
-| `gateway_smoketest` [net] | `gateway/gateway_smoketest.cpp` | run `gateway` first, then `./build/gateway_smoketest` |
+| `gateway_smoketest` [net] | `gateway/gateway_smoketest.cpp` | run `gateway` first, then `./build/gateway_smoketest` (13/13 expected) |
 
 ## Matching engine
 
@@ -34,6 +36,8 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 | `bench_ingest_rx` [net] | `ingest/rx_bench.cpp` | RX + decode, real loopback UDP | `./build/bench_ingest_rx` |
 | `bench_pipeline` [net] | `ingest/pipeline_bench.cpp` | RX + decode + live match, wired | `./build/bench_pipeline` |
 | `bench_itch_real` | `ingest/real_bench.cpp` | decode a real NASDAQ ITCH file | needs `testdata/itch_sample.bin` (gitignored, see PERFORMANCE.md item 9). `./build/bench_itch_real` |
+| `bench_parallel_decode` | `ingest/parallel_decode_bench.cpp` | Taskflow vs OpenMP vs raw std::thread, compute-bound decode | `./build/bench_parallel_decode` |
+| n/a | `tools/itch_traffic_gen.cpp` | Taskflow vs raw std::thread traffic sender, needs root (`AF_PACKET`) | `sudo ./build/itch_traffic_gen --iface <nic> --dst-mac <mac> --duration 5 --engine taskflow\|raw` |
 
 ## DPDK
 
@@ -62,5 +66,3 @@ Both DPDK targets only build if `libdpdk` is found via `pkg-config`.
 | `bench_wal` | `wal/bench.cpp` | WAL throughput cost alone, sync vs no-sync, sweeps batch size | `./build/bench_wal` |
 
 `[net]` = gated by `BENCH_NETWORK` (default `ON`).
-
-Full methodology, every experiment, results, rejections: [PERFORMANCE.md](PERFORMANCE.md).
