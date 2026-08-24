@@ -130,6 +130,9 @@ if(PkgConfig_FOUND)
 endif()
 set(IO_BENCH_EPOLL_SRCS gateway/io_bench_epoll.cpp)
 set(IO_BENCH_URING_SRCS gateway/io_bench_uring.cpp)
+# Multishot accept/recv: 1 armed op produces many completions, no rearm
+# SQE per event. See gateway/io_bench_uring_multishot.cpp's header comment.
+set(IO_BENCH_URING_MULTISHOT_SRCS gateway/io_bench_uring_multishot.cpp)
 
 add_executable(test ${TEST_SRCS})
 add_executable(self_trade_test ${SELF_TRADE_TEST_SRCS})
@@ -187,8 +190,12 @@ if(BENCH_NETWORK)
     add_executable(io_bench_uring ${IO_BENCH_URING_SRCS})
     target_include_directories(io_bench_uring PRIVATE ${URING_INCLUDE_DIRS})
     target_link_libraries(io_bench_uring PRIVATE ${URING_LIBRARIES})
+
+    add_executable(io_bench_uring_multishot ${IO_BENCH_URING_MULTISHOT_SRCS})
+    target_include_directories(io_bench_uring_multishot PRIVATE ${URING_INCLUDE_DIRS})
+    target_link_libraries(io_bench_uring_multishot PRIVATE ${URING_LIBRARIES})
   else()
-    message(STATUS "liburing not found via pkg-config, skipping io_bench_uring")
+    message(STATUS "liburing not found via pkg-config, skipping io_bench_uring and io_bench_uring_multishot")
   endif()
 else()
   message(STATUS "BENCH_NETWORK=OFF: skipping bench_ingest_rx, bench_pipeline, gateway, gateway_smoketest, bench_gateway_load, itch_traffic_gen")

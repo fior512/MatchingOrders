@@ -53,6 +53,7 @@ Both DPDK targets only build if `libdpdk` is found via `pkg-config`.
 | `bench_gateway_load` [net] | `gateway/load_bench.cpp` | sustained-load client against a running `gateway`, throughput plus New Order to Ack latency percentiles |
 | `io_bench_epoll` [net] | `gateway/io_bench_epoll.cpp` | minimal epoll order-entry server, no WAL/risk/matching, drive with `bench_gateway_load` |
 | `io_bench_uring` [net] | `gateway/io_bench_uring.cpp` | same, io_uring instead of epoll, needs liburing (found via pkg-config) |
+| `io_bench_uring_multishot` [net] | `gateway/io_bench_uring_multishot.cpp` | same, multishot accept/recv, measured slower, see PERFORMANCE.md |
 
 ## Durability
 
