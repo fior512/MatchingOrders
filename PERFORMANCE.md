@@ -677,12 +677,13 @@ Gateway is syscall-bound, not compute-bound. `io_uring` named as a lever, never 
 
 `io_bench_uring.cpp`: single-shot (non-multishot) `io_uring_prep_recv`/`_send`. 1 SQE per op. Batched into 1 `io_uring_submit()` per drained completion batch, not 1 syscall per op.
 
-Environment note: `watchcub` profile had reverted (governor back to `powersave`) partway through this measurement, could not reapply without root. Used interleaved A/B (alternate binaries, not sequential batches) to control for it.
+First pass: `watchcub` profile had reverted (governor back to `powersave`), could not reapply without root. Used interleaved A/B (alternate binaries, not sequential batches) to control for it. Re-measured clean after reapplying the profile (governor=performance, freq pinned): same direction, epoll ahead both times.
 
-| connections | epoll (M orders/s) | io_uring (M orders/s) | epoll p50 | io_uring p50 |
+| connections, clocks | epoll (M orders/s) | io_uring (M orders/s) | epoll p50 | io_uring p50 |
 |---|---|---|---|---|
-| 8, 2 runs each | 1.93, 1.93 | 1.94, 1.92 | 71-72us | 100us |
-| 128, 3 epoll / 4 uring runs | 1.89, 1.88, 2.11 (avg 1.96) | 1.72, 1.87, 1.73, 1.79 (avg 1.78) | 2.3-2.8ms | 2.8-3.3ms |
+| 8, drifted clocks, 2 runs each | 1.93, 1.93 | 1.94, 1.92 | 71-72us | 100us |
+| 128, drifted clocks, 3 epoll / 4 uring runs | 1.89, 1.88, 2.11 (avg 1.96) | 1.72, 1.87, 1.73, 1.79 (avg 1.78) | 2.3-2.8ms | 2.8-3.3ms |
+| 128, fixed clocks, 2 runs each | 1.78, 1.96 (avg 1.87) | 1.57, 1.64 (avg 1.61) | 2.9-2.9ms | 3.3-3.8ms |
 
 | tried | why | result | kept |
 |---|---|---|---|
