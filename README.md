@@ -22,7 +22,7 @@ Full methodology, every experiment, TODO: [PERFORMANCE.md](PERFORMANCE.md).
 | ingestion | `ingest/` | decode/RX/end-to-end measured, no real NIC module |
 | exchange process | `gateway/` | standing TCP order-entry gateway, liveness-tested (13/13 checks) |
 | durability | `wal/` | group-commit WAL, crash-recovery tested |
-| DPDK | `dpdk/`, `tools/itch_traffic_gen.cpp` | real NIC: 0.77 M orders/s (link-bound, ~300 Mbit/s effective); in-process (`net_ring`, burst-of-32): 512 +/- 2 M orders/s |
+| DPDK | `dpdk/`, `tools/itch_traffic_gen.cpp` | real NIC: 0.77 M orders/s (link-bound, ~300 Mbit/s effective); in-process (`net_ring`, burst-of-32): 512 ± 2 M orders/s |
 | CI | `.github/workflows/ci.yml` | Release build + sanitizer (ASan/UBSan) build, both run `test` |
 
 ## Build
@@ -43,11 +43,11 @@ Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. Absolutes swing 10-
 
 | module | measure | upstream | this fork |
 |---|---|---|---|
-| engine only | M orders/s, bench_engine | 5.9 ns/order (~170 M/s) | 415 +/- 42 M/s |
-| full pipeline | official score `0.5*(mean+sd)` | 80.53 | 49.95 +/- 2.35 (trimmed 47.25 +/- 1.95) |
-| full pipeline | mean batch latency, 10 orders | 111 ns | 74.5ns +/- 3.5ns |
-| sharding, matching only | scaling, 1-4 shards | n/a | near-linear, ~155 +/- 5 M/s/core |
-| sharding, pipeline | fixed 4-core budget | n/a | 2 shards+2 producers beats 3 shards+1 producer, 1.75x +/- 0.15x |
+| engine only | M orders/s, bench_engine | 5.9 ns/order (~170 M/s) | 415 ± 42 M/s |
+| full pipeline | official score `0.5*(mean+sd)` | 80.53 | 49.95 ± 2.35 (trimmed 47.25 ± 1.95) |
+| full pipeline | mean batch latency, 10 orders | 111 ns | 74.5ns ± 3.5ns |
+| sharding, matching only | scaling, 1-4 shards | n/a | near-linear, ~155 ± 5 M/s/core |
+| sharding, pipeline | fixed 4-core budget | n/a | 2 shards+2 producers beats 3 shards+1 producer, 1.75x ± 0.15x |
 | sharding, producer ratio | shards/producer and producers/shard sweeps | n/a | 1:1 optimal both directions |
 
 "Full pipeline" here is `score`'s own harness: SPSC queue, timer, engine. Feed is a static in-memory array, not a real wire feed, see Ingestion pipeline below.
@@ -58,11 +58,11 @@ Both cloned and built from source on this box, run against the same real NASDAQ 
 
 | comparison | this repo | CppTrader | liquibook |
 |---|---|---|---|
-| matching only, in-process, no decode | 415 +/- 42 M orders/s (`bench_engine`, synthetic feed) | n/a (no isolated matching-only benchmark in that repo) | 1.68 +/- 0.07 M orders/s (`pt_order_book`, synthetic feed) |
-| real-file decode + match | ~12.5 M orders/s (`bench_pipeline`, RX+decode+match, real UDP) | 15.18 +/- 0.17 M msg/s (`matching_engine`, decode+match, no network) | n/a (no ITCH decoder) |
+| matching only, in-process, no decode | 415 ± 42 M orders/s (`bench_engine`, synthetic feed) | n/a (no isolated matching-only benchmark in that repo) | 1.68 ± 0.07 M orders/s (`pt_order_book`, synthetic feed) |
+| real-file decode + match | ~12.5 M orders/s (`bench_pipeline`, RX+decode+match, real UDP) | 15.18 ± 0.17 M msg/s (`matching_engine`, decode+match, no network) | n/a (no ITCH decoder) |
 | real-file decode + match + market data | n/a (no single binary combines these 3) | 18.1-48.5 M msg/s across `market_manager`/`_optimized`/`_optimized_aggressive` | n/a |
 
-Matching-only, this repo's fixed-arena/no-allocation design is ~250x +/- 80x liquibook's allocation-per-order `SimpleOrderBook`. On the real-file path, this repo's `bench_pipeline` (which pays a real network RX hop CppTrader's in-process benchmark doesn't) lands in the same band as CppTrader's `matching_engine`. RX, not matching or decode, remains this repo's actual ceiling (see DPDK, below).
+Matching-only, this repo's fixed-arena/no-allocation design is ~250x ± 80x liquibook's allocation-per-order `SimpleOrderBook`. On the real-file path, this repo's `bench_pipeline` (which pays a real network RX hop CppTrader's in-process benchmark doesn't) lands in the same band as CppTrader's `matching_engine`. RX, not matching or decode, remains this repo's actual ceiling (see DPDK, below).
 
 ## Threading and scaling
 
@@ -74,10 +74,10 @@ Matching-only, this repo's fixed-arena/no-allocation design is ~250x +/- 80x liq
 
 | stage | measured as | throughput |
 |---|---|---|
-| decode alone (no syscall) | `bench_ingest` | 820.5 +/- 64.5 M orders/s |
-| RX + decode, real loopback UDP, 32 msgs/datagram, 0 drops | `bench_ingest_rx` | 12.69 +/- 0.07 M orders/s |
-| RX + decode + live engine, wired, 32 msgs/datagram, 0 drops | `bench_pipeline` | 12.46 +/- 0.01 M orders/s |
-| matching engine alone, for comparison | `bench_engine` | 415 +/- 42 M orders/s |
+| decode alone (no syscall) | `bench_ingest` | 820.5 ± 64.5 M orders/s |
+| RX + decode, real loopback UDP, 32 msgs/datagram, 0 drops | `bench_ingest_rx` | 12.69 ± 0.07 M orders/s |
+| RX + decode + live engine, wired, 32 msgs/datagram, 0 drops | `bench_pipeline` | 12.46 ± 0.01 M orders/s |
+| matching engine alone, for comparison | `bench_engine` | 415 ± 42 M orders/s |
 
 RX/syscall cost is the end-to-end ceiling, not decode or matching: matching and decode both sit 1-2 orders of magnitude above the RX floor and never become visible downstream of it. DPDK is the correct next lever, not further engine or decode work. Full derivation: PERFORMANCE.md.
 

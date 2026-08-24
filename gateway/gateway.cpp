@@ -335,7 +335,7 @@ void handleNewOrder(Session& s, const uint8_t* body,
   if (lastPrice > 0) {
     // |price - lastPrice| / lastPrice > kPriceCollarPct%, done in integer
     // math to avoid a float in the accept path: price*100 vs
-    // lastPrice*(100 +/- collar).
+    // lastPrice*(100 ± collar).
     const int64_t diff = static_cast<int64_t>(m.price) - static_cast<int64_t>(lastPrice);
     const int64_t limit = static_cast<int64_t>(lastPrice) * kPriceCollarPct / 100;
     if (diff > limit || -diff > limit) {
