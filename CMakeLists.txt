@@ -56,6 +56,7 @@ set(SCORE_SRCS engine/order_book.cpp engine/engine.cpp harness/score.cpp)
 # Engine-only harness: no SPSC, no per-batch timer. Iterate against this when
 # optimizing the matching engine; `score` stays the submission number.
 set(BENCH_SRCS engine/order_book.cpp engine/engine.cpp engine/bench.cpp)
+set(LATENCY_BENCH_SRCS engine/order_book.cpp engine/latency_bench.cpp)
 # Multi-core scaling harness: shard.h's ShardedExchange over N physical
 # cores. order_book.cpp is all this needs from the engine, shard.h talks
 # to OrderBook directly, not through engine.cpp's single global instance.
@@ -138,6 +139,7 @@ add_executable(test ${TEST_SRCS})
 add_executable(self_trade_test ${SELF_TRADE_TEST_SRCS})
 add_executable(score ${SCORE_SRCS})
 add_executable(bench_engine ${BENCH_SRCS})
+add_executable(latency_bench ${LATENCY_BENCH_SRCS})
 add_executable(bench_sharded ${BENCH_SHARDED_SRCS})
 
 if(MPI_FOUND)
