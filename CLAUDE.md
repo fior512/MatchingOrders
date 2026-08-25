@@ -6,7 +6,7 @@ commit messages.
 ## Comments
 
 - Terse, human-note style. Not AI-verbose.
-- State the WHY (a constraint, a bug, a non-obvious reason). Never state the WHAT - the code already says that.
+- State the WHY (a constraint, a bug, a non-obvious reason). Never state the WHAT, the code already says that.
 - No multi-paragraph comment blocks. 1-3 lines max.
 - ASCII only. No em-dash, no smart quotes, no unicode arrows/bullets.
 
@@ -15,11 +15,10 @@ commit messages.
 - Benchmark results go in a markdown table. Never prose. Columns: what was tried, why, result, kept or not.
 - No storytelling ("this closes the loop on...", "read this honestly as..."). State the fact and stop.
 - No question/answer or conversational format ("is X a solution? no, because..."). State the finding directly.
-- 1 short sentence per point. No sentence should need a semicolon or
-  3 commas to hold together - split it or cut it.
+- 1 short sentence per point. No sentence should need a semicolon or 3 commas to hold together, split it or cut it.
 - ASCII only. Never paste any type of dashes inside text.
 - One line per sentence (no 80char rule in markdown).
-- Show only the current/final state. No "originally I tried X, then Y, then Z" unless X and Y are genuinely useful context for a reader deciding whether to try them again - in which case, 1 line each, not a narrative.
+- Show only the current/final state. No "originally I tried X, then Y, then Z" unless X and Y are genuinely useful context for a reader deciding whether to try them again, in which case, 1 line each, not a narrative.
 
 ## Commit messages
 
