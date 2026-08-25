@@ -1,6 +1,6 @@
 # QuantCup limit order book, C++
 
-Multi-core matching engine, 415 M orders/s per core, near-linear across shards. Real ITCH-modeled ingestion pipeline checked against a live NASDAQ ITCH file, a standing TCP order-entry gateway, a group-commit WAL for crash recovery, and a DPDK NIC path. Benchmarked head-to-head against CppTrader and liquibook on the same real ITCH file, not synthetic numbers on both sides.
+Multi-core matching engine, ~500 M orders/s per core, near-linear across shards. Real ITCH-modeled ingestion pipeline checked against a live NASDAQ ITCH file, a standing TCP order-entry gateway, a group-commit WAL for crash recovery, and a DPDK NIC path. Benchmarked head-to-head against CppTrader and liquibook on the same real ITCH file, not synthetic numbers on both sides.
 
 Started from the [QuantCup][] problem: upstream ([ajtulloch/quantcup-orderbook][upstream], `winning-cpp-engine` branch) ported the original hand-coded C engine to C++/STL/Boost. Everything past that core engine is new:
 - fixed arrays replacing hot-path STL, Boost dropped entirely
@@ -44,11 +44,11 @@ Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. Absolutes swing 10-
 
 | module | measure | upstream | this fork |
 |---|---|---|---|
-| engine only | M orders/s, bench_engine | 5.9 ns/order (~170 M/s) | 415 ± 42 M/s |
-| full pipeline | official score `0.5*(mean+sd)` | 80.53 | 47.25 ± 1.95 |
-| full pipeline | mean batch latency, 10 orders | 111 ns | 74.5ns ± 3.5ns |
+| engine only | M orders/s, bench_engine | 5.9 ns/order (~170 M/s) | 503 ± 20 M/s |
+| full pipeline | official score `0.5*(mean+sd)` | 80.53 | 39.85 ± 0.72 |
+| full pipeline | mean batch latency, 10 orders | 111 ns | 59.0ns ± 1.1ns |
 | sharding, matching only | scaling, 1-4 shards | n/a | near-linear, ~155 ± 5 M/s/core |
-| sharding, pipeline | fixed 4-core budget | n/a | 2 shards+2 producers beats 3 shards+1 producer, 1.75x ± 0.15x |
+| sharding, pipeline | fixed 4-core budget | n/a | 2 shards+2 producers beats 3 shards+1 producer, 1.31x ± 0.01x |
 | sharding, producer ratio | shards/producer and producers/shard sweeps | n/a | 1:1 optimal both directions |
 
 "Full pipeline" here is `score`'s own harness: SPSC queue, timer, engine. Feed is a static in-memory array, not a real wire feed, see Ingestion pipeline below.
@@ -59,8 +59,8 @@ Both cloned and built from source on this box, run against the same real NASDAQ 
 
 | comparison | this repo | CppTrader | liquibook |
 |---|---|---|---|
-| matching only, in-process, no decode | 415 ± 42 M orders/s (`bench_engine`, synthetic feed) | n/a (no isolated matching-only benchmark in that repo) | 1.68 ± 0.07 M orders/s (`pt_order_book`, synthetic feed) |
-| real-file decode + match | ~12.5 M orders/s (`bench_pipeline`, RX+decode+match, real UDP) | 15.18 ± 0.17 M msg/s (`matching_engine`, decode+match, no network) | n/a (no ITCH decoder) |
+| matching only, in-process, no decode | 503 ± 20 M orders/s (`bench_engine`, synthetic feed) | n/a (no isolated matching-only benchmark in that repo) | 1.68 ± 0.07 M orders/s (`pt_order_book`, synthetic feed) |
+| real-file decode + match | ~15.3 M orders/s (`bench_pipeline`, RX+decode+match, real UDP) | 15.18 ± 0.17 M msg/s (`matching_engine`, decode+match, no network) | n/a (no ITCH decoder) |
 | real-file decode + match + market data | n/a (no single binary combines these 3) | 18.1-48.5 M msg/s across `market_manager`/`_optimized`/`_optimized_aggressive` | n/a |
 
 Matching-only, this repo's fixed-arena/no-allocation design is ~250x ± 80x liquibook's allocation-per-order `SimpleOrderBook`. On the real-file path, this repo's `bench_pipeline` (which pays a real network RX hop CppTrader's in-process benchmark doesn't) lands in the same band as CppTrader's `matching_engine`. RX, not matching or decode, remains this repo's actual ceiling (see DPDK, below).
@@ -75,10 +75,10 @@ Matching-only, this repo's fixed-arena/no-allocation design is ~250x ± 80x liqu
 
 | stage | measured as | throughput |
 |---|---|---|
-| decode alone (no syscall) | `bench_ingest` | 820.5 ± 64.5 M orders/s |
-| RX + decode, real loopback UDP, 32 msgs/datagram, 0 drops | `bench_ingest_rx` | 12.69 ± 0.07 M orders/s |
-| RX + decode + live engine, wired, 32 msgs/datagram, 0 drops | `bench_pipeline` | 12.46 ± 0.01 M orders/s |
-| matching engine alone, for comparison | `bench_engine` | 415 ± 42 M orders/s |
+| decode alone (no syscall) | `bench_ingest` | 1223 M orders/s |
+| RX + decode, real loopback UDP, 32 msgs/datagram, 0 drops | `bench_ingest_rx` | 15.79 ± 0.13 M orders/s |
+| RX + decode + live engine, wired, 32 msgs/datagram, 0 drops | `bench_pipeline` | 15.26 ± 0.04 M orders/s |
+| matching engine alone, for comparison | `bench_engine` | 503 ± 20 M orders/s |
 
 RX/syscall cost is the end-to-end ceiling, not decode or matching: matching and decode both sit 1-2 orders of magnitude above the RX floor and never become visible downstream of it. DPDK is the correct next lever, not further engine or decode work. Full derivation: PERFORMANCE.md.
 
