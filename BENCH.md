@@ -24,6 +24,7 @@ cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
 |---|---|---|---|
 | `score` | `harness/score.cpp` | official submission score | `./build/score` |
 | `bench_engine` | `engine/bench.cpp` | matching only, no I/O | `./build/bench_engine` |
+| `latency_bench` | `engine/latency_bench.cpp` | per-call latency, add/cancel/match: single-call discrete tick distribution, timer overhead, and a batched per-order distribution (real spread, not timer-quantized). Results: [PERFORMANCE.md](PERFORMANCE.md#per-order-latency-distribution-measured-shape-confirmed-real-not-noise) | `./build/latency_bench` (`--svg` prints single-call bar geometry, `--dist-svg <path>` writes the batched distribution as 3 SVGs, one per phase) |
 | `bench_sharded` | `sharding/bench.cpp` | multi-core scaling, producer/shard ratios | `./build/bench_sharded` |
 | `bench_liquidity` | `sharding/liquidity_bench.cpp` | LPT vs hash symbol placement under skewed volume | `./build/bench_liquidity` |
 | `bench_mpi` | `sharding/mpi_bench.cpp` | MPI vs shard.h shared-memory design, same box | `mpirun -np <workers+1> ./build/bench_mpi [replays]` |

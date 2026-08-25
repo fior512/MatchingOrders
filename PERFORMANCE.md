@@ -33,8 +33,9 @@ Overview, source layout, how to run everything: [README.md](README.md), [BENCH.m
 27. [Gateway latency percentiles](#gateway-latency-percentiles-real-wired-pipeline)
 28. [Comparators: CppTrader and liquibook](#comparators-cpptrader-and-liquibook-measured-not-cited)
 29. [likwid-bench: hardware bound check](#likwid-bench-hardware-bound-check)
-30. [Production gaps](#production-gaps)
-31. [TODO](#todo)
+30. [Per-order latency distribution](#per-order-latency-distribution-measured-shape-confirmed-real-not-noise)
+31. [Production gaps](#production-gaps)
+32. [TODO](#todo)
 
 Source moved into module folders (`engine/`, `harness/`, `sharding/`, `ingest/`, `gateway/`, `wal/`, `dpdk/`). Some section text below still uses pre-move filenames (`bench_ingest.cpp`, `shard.h` at repo root); current paths: [BENCH.md](BENCH.md).
 
@@ -831,6 +832,39 @@ Single-thread DRAM load bandwidth, `S0:1GB:1` (1GB workspace, past L3, forces re
 Engine's own DRAM traffic per order: cache-miss/order 0.007 ± 0.001 (current build, [Engine micro-work](#engine-micro-work-checked-no-lever-found)), 1 cache line (64B) per miss. At 415 ± 42 M orders/s that's ~0.45B/order effective DRAM bytes moved, ~190 ± 40 MB/s. Against the 49798 MB/s single-thread bound measured above: ~0.4% ± 0.1% of it.
 
 Confirms the standing conclusion without a roofline model: the engine is nowhere near a bandwidth bound. Remaining per-order cost is FIFO pointer-chase latency (dependent loads through `next_[id]`), not throughput against DRAM or cache bandwidth.
+
+## Per-order latency distribution: measured, shape confirmed real not noise
+
+`engine/latency_bench.cpp` (`./build/latency_bench --dist-svg <path>`, run `taskset -c 2`). Brackets `kDistBatch=9000` calls per `rdtsc` pair, one independent sample per batch. Single-call timing is timer-quantized (~10ns floor from `lfence;rdtsc` itself) and not useful below batch resolution.
+
+First full run vs a second full run at a different `kDistBatch` disagreed by ~1.5x on mean, uniformly across all 3 phases - looked like measurement noise. Root cause: `watchcub.profile` had never actually been applied this session (governor still `powersave`, cores observed spanning 2.99-5.13GHz live). Two back-to-back runs at identical settings, after fixing that:
+
+| phase | run A mean | run B mean | delta |
+|---|---|---|---|
+| add, resting (no cross) | 1.774 ns | 1.773 ns | 0.06% |
+| cancel | 0.217 ns | 0.222 ns | 2.3% |
+| add, crossing (1 match) | 1.714 ns | 1.721 ns | 0.4% |
+
+Confirms the swing was clock scaling, not an unstable benchmark. Numbers below are run A, `watchcub verify -p ./watchcub.profile` clean.
+
+![add, resting latency distribution](img/latency_dist_add_no_cross.png)
+![cancel latency distribution](img/latency_dist_cancel.png)
+![add, crossing latency distribution](img/latency_dist_add_crossing.png)
+
+| phase | mean | stddev | p50 | p90 | p99 |
+|---|---|---|---|---|---|
+| add, resting (no cross) | 1.774 ns | 0.059 | 1.758 | 1.824 | 1.866 |
+| cancel | 0.217 ns | 0.032 | 0.212 | 0.242 | 0.331 |
+| add, crossing (1 match) | 1.714 ns | 0.047 | 1.708 | 1.716 | 1.802 |
+
+All 3 phases show discrete evenly-spaced peaks, not a smooth single-mode distribution. `cancel` (5-6 peaks) and `add, resting` (5-6 peaks) are the clearest; `add, crossing` collapses to 2 dominant peaks.
+
+Checked and ruled out as the cause:
+- Book-rotation position: `EPOCH_DUMP` instrumentation, bucketed by position-in-epoch, all buckets statistically indistinguishable (~2.619-2.625ns).
+- First-touch page faults on the fixed `size_[]`/`trader_[]`/`next_[]` arrays: `cancel`'s benchmark loop pre-inserts every id for the epoch in an untimed bulk pass before any timed `cancel()` call, so the timed region never touches a fresh page. Peaks persist anyway.
+- Local APIC timer interrupts: measured ~75/s on the pinned core (`/proc/interrupts`, `LOC:` delta). Over `cancel`'s ~10M-batch run that's roughly 1 IRQ per 10000+ batches - 3-4 orders of magnitude too rare to produce a second peak carrying several percent of samples.
+
+`cancel()` itself is a single store (`size_[orderid] = 0;`, `order_book.cpp:220`) with no branch and no loop, so the peaks aren't algorithmic complexity in the op. Root mechanism not confirmed - most likely candidate is a low, roughly Poisson-rate per-call event (each occurrence adds a fixed amount to that batch's total, batches with k events land on the k-th peak), but nothing pinned it down yet.
 
 ## Production gaps
 

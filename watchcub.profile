@@ -1,68 +1,73 @@
-# watchcub profile - generated 2026-08-22 14:26:12
-# KEY=VALUE, # comments ignored. Not auto-loaded: pass it with
-#   watchcub bench -p ./watchcub.profile
-#
+# watchcub profile. Generated 2026-08-25 12:41:21.
+# Format: KEY=VALUE. # starts a comment.
+# Not auto-loaded. Pass it: watchcub bench -p ./watchcub.profile
+# Covers every setting bench can change. Edit any value below.
+# Same keys as the CLI flags. This file replaces the bench preset.
 
-# keep = full boost clocks (highest perf) | off = fixed base clock (max reproducibility)
-# off: this repo lives on before/after A/B comparisons (PERFORMANCE.md),
-# often re-run across separate sessions/days. A same-day sequential A/B
-# already caught a false 19% win from thermal/scheduler drift once this
-# session - fixed clocks remove that variable, worth the ~2% headline
-# throughput ceiling.
-TURBO=off
+# keep = full boost clocks (highest perf). off = fixed base clock (max reproducibility)
+TURBO=keep
 
-# on = floor ALL cores at max freq (all-core throughput) | off = idle cores idle (max single-core boost)
-# on: most benches here are multi-core (bench_sharded up to 12 shards,
-# gateway + bench_gateway_load, itch_traffic_gen). score.cpp/bench_engine
-# are single-threaded and would prefer off (~2% higher single-core boost,
-# see watchcub's README) - override with --pinfreq=off for those runs.
+# on = floor ALL cores at PINFREQ_TARGET (all-core throughput). off = idle cores idle (max single-core boost)
+# PERFORMANCE.md's Monitoring section documents this profile as the shared
+# baseline for the whole suite (sharding/gateway/wal are genuinely
+# multi-threaded, and rely on all-core pinning for stable A/B ratios) -
+# on is correct here even though single-threaded latency_bench doesn't need it.
 PINFREQ=on
 
-# hold = block deep C-states (lowest wake latency) | keep = allow CC6 (frees single-core boost budget on Zen)
-# hold: shard.h's idle-poll (spin_pause) and the gateway's epoll loop both
-# depend on real wake latency being low and consistent - a core coming
-# out of a deep C-state is exactly the kind of noise this repo's own A/B
-# methodology exists to catch (see PERFORMANCE.md's idle-spin section).
+# max = pin to scaling_max_freq, or a kHz number. Used only when PINFREQ=on
+PINFREQ_TARGET=max
+
+# hold = block deep C-states (lowest wake latency). keep = allow CC6 (frees single-core boost budget on Zen)
+# hold, matching PERFORMANCE.md's documented convention (see PINFREQ above).
 CSTATE=hold
 
-# keep = leave hyperthreading as-is | off = disable SMT for the session
-# keep: cpu_topology.h already ranks physical cores by IRQ load and never
-# hands out an SMT sibling of a busy core (see harness/cpu_topology.h) -
-# the repo's own pinning logic handles SMT, disabling it here would just
-# renumber CPUs under that logic for no added benefit.
+# keep = leave hyperthreading as-is. off = disable SMT for the session
 SMT=keep
 
-# always | never | keep - transparent hugepages mode
-# always: matches this box's existing default. OrderBook's fixed arenas
-# are tens of MB (kMaxNumOrders=2,000,000, see engine/constants.h) - large
-# enough that fewer TLB misses over the price ladders/order arena plausibly
-# helps, not measured either way, left at the safe default.
+# always | never | keep. Transparent hugepages mode
 THP=always
 
-# C - verify/run warn when hottest sensor reaches this
-# 80: raised from the 65 default. This box's hottest sensor reads 62-71C
-# during normal, non-benchmark idle/light-load moments (watchcub status,
-# checked live) - the 65 default would false-fire constantly here.
-TEMP_WARN=80
+# never | always | madvise | keep. Transparent hugepages defrag mode
+THP_DEFRAG=never
 
-# percent - verify warns when used RAM exceeds this
-MEM_MAX=40
+# cpufreq governor for every policy, or keep to leave as-is
+GOVERNOR=performance
 
-# fraction of nproc - verify warns when 1-min load exceeds this
-# 0.3: raised from 0.05. This is a daily-driver desktop, not a dedicated
-# bench box - a plain watchcub verify moments ago read load 2.70 (0.05 x
-# 12 cores = 0.6, would always warn here). 0.3 (3.6 absolute) still catches
-# a real contending compile/benchmark job, not normal desktop background.
-LOAD_MAX=0.3
+# energy_performance_preference for every policy, or keep to leave as-is
+EPP=performance
 
-# kB - verify warns when swap in use exceeds this
-SWAP_MAX=65536
+# vm.swappiness value, or keep to leave as-is
+SWAPPINESS=1
 
-# kB - verify warns when dirty pages exceed this
-DIRTY_MAX=102400
+# kernel.numa_balancing value, or keep to leave as-is
+NUMA_BALANCING=0
 
-# fraction - run warns when benchmark core dips below this x its max
-FREQ_DIP=0.97
+# kernel.randomize_va_space value (0/1/2), or keep to leave as-is
+ASLR=0
 
-# seconds - freq/temp sampling interval during run
-SAMPLE=0.5
+# kernel.nmi_watchdog value, or keep to leave as-is
+NMI_WATCHDOG=0
+
+# on = drop page cache once before bench. off = leave cache as-is
+DROP_CACHES=on
+
+# This box has an RTX 4070 Ti + Raphael iGPU, but every bench target here
+# (latency_bench, bench_engine, score, ...) is CPU-only matching-engine code
+# that never touches either GPU. Forcing persistence/max clocks on hardware
+# the benchmark doesn't use just burns power/heat for no reproducibility gain
+# - leave all GPU state alone.
+
+# on|off|keep. NVIDIA persistence mode (nvidia-smi -pm)
+NVIDIA_PERSIST=keep
+
+# max = lock SM+mem clocks to their max. keep = leave clocks as-is
+NVIDIA_CLOCK=keep
+
+# value for power_dpm_force_performance_level (e.g. high, auto), or keep
+AMDGPU_PERF=keep
+
+# value for rocm-smi --setperflevel (e.g. high, auto), or keep
+ROCM_PERF=keep
+
+# dir. bench state save directory (--state=DIR / WATCHCUB_STATE)
+STATE=/var/tmp/watchcub-state
