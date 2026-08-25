@@ -134,7 +134,7 @@ Slower on every axis. Feed is a liquid fake asset; untested against a low-liquid
 | mode | timed region | result |
 |---|---|---|
 | matching-only | queue preloaded, pure `limit()`/`cancel()` | near-linear 1-4 shards, ~155 ± 5 M/s/core |
-| pipeline (1 producer) | 1 thread feeds all shards | flat, ~140 ± 30 M/s regardless of N |
+| pipeline (1 producer) | 1 thread feeds all shards | ~200-300 M/s, peaks at 3-8 shards, ~175-200 at 1 and 10-12 |
 
 2 bugs found:
 
@@ -147,12 +147,19 @@ Slower on every axis. Feed is a liquid fake asset; untested against a low-liquid
 
 N producer threads, each statically owns a disjoint shard subset. Reuses the existing SPSC-per-shard queue, no MPSC needed. `shard.h`: `ShardedExchange(numShards, cpus)` overload splits 1 cpu budget between shards and producers. `bench_sharded.cpp`: "pipeline, sweep" table, P capped at N (a producer with 0 shards does nothing).
 
-Fixed 4-core budget, interleaved A/B, 5 runs, same total_orders both rows:
+Fixed 4-core budget, 2 runs, same total_orders both rows:
 
 | config | M orders/s | ratio |
 |---|---|---|
-| N=3, P=1 (old) | 119 ± 12 | 1.0x |
-| N=2, P=2 (partitioned) | 202 ± 30 | 1.75x ± 0.15x |
+| N=3, P=1 (old) | 285 ± 2 | 1.0x |
+| N=2, P=2 (partitioned) | 373 ± 1 | 1.31x ± 0.01x |
+
+5-core budget, 1 run:
+
+| config | M orders/s | ratio |
+|---|---|---|
+| N=4, P=1 | 311.0 | 1.0x |
+| N=3, P=2 | 405.9 | 1.31x |
 
 Root cause, isolated not assumed: `route_` packed 4 unpadded `SymbolRoute` (16 bytes) per cache line. `submit()` writes `localCounter` every order, P producers on adjacent shard ids ping-pong that line per order. Reverted `alignas(64)` on `SymbolRoute`, reran N=2,P=2: collapsed to 165 ± 5 M/s, same as baseline. Restored. Padding fix is most of the win, partitioning alone just unlocks the extra core.
 
@@ -170,7 +177,7 @@ How many shards can 1 producer thread feed before it becomes the bottleneck. Swe
 | 3 | N=3,P=1 | 32.5 ± 5.5 |
 | 4 | N=4,P=1 | 22 ± 6 |
 
-R=1 wins. R>=1.5 roughly halves throughput/core. Cause: a producer's own `submit()` cost, measured directly by the producer-only harness ([round-robin: 209.5 ± 7.5 M orders/s](#producer-throughput-command-layout-and-fixing-the-measurement-itself)), stays flat regardless of shard count it feeds, close to a single shard's own matching capacity (~165 ± 15 M orders/s solo). Feeding a 2nd shard from the same producer doesn't add capacity, just splits the same ceiling.
+R=1 wins. R>=1.5 roughly halves throughput/core. Cause: a producer's own `submit()` cost, measured directly by the producer-only harness ([round-robin: 226.7 M orders/s](#producer-throughput-command-layout-and-fixing-the-measurement-itself)), stays flat regardless of shard count it feeds, close to a single shard's own matching capacity (~165 ± 15 M orders/s solo). Feeding a 2nd shard from the same producer doesn't add capacity, just splits the same ceiling.
 
 Rule for ingestion: 1 producer thread per shard. Do not consolidate shards onto fewer producers to save threads, it costs more throughput than the thread saves.
 
@@ -272,13 +279,13 @@ Standalone micro-benchmark, Add-only orders from the feed (17894 orders, isolate
 
 Batched ahead 5/5 on the idealized micro-benchmark (17894-order single batch, no cancels). Real feed doesn't look like that: average consecutive-add run is 2.01 orders, max 17 (measured directly off `raw_feed`, cancels interleaved break every run). Wired `submitBatch()` into `bench_sharded.cpp` for real to check whether the micro-benchmark's win survives at the real feed's actual run length: `feedSymbolBatched()` scans the real feed, groups each consecutive run of adds into 1 `submitBatch()` call, calls `cancel()` individually per cancel (no batch API for cancels, and a run can't cross one: the feed expects that cancel processed before the orders after it).
 
-Producer-only table, 3 modes, same feed, same 40 replays, 8 interleaved runs:
+Producer-only table, 3 modes, same feed, same 40 replays, 2 runs:
 
-| mode | ns/order (8 runs) | M orders/s (8 runs) |
+| mode | ns/order (2 runs) | M orders/s (2 runs) |
 |---|---|---|
-| round-robin, `submit()`/`cancel()` | 4.78 ± 0.17 | 209.5 ± 7.5 |
-| per-destination, `submit()`/`cancel()` (unbatched) | 3.47 ± 0.42 | 292 ± 35 |
-| batched, `submitBatch()` + `cancel()` | 4.10 ± 0.08 (1 outlier at 5.36 dropped) | 218 ± 31 |
+| round-robin, `submit()`/`cancel()` | 4.41 | 226.7 |
+| per-destination, `submit()`/`cancel()` (unbatched) | 3.27 | 305.5 |
+| batched, `submitBatch()` + `cancel()` | 3.84 | 260.5 |
 
 Batched beats round-robin but loses to unbatched per-destination, the opposite of what the micro-benchmark predicted. `test`: 14/14 pass. `bench_sharded`: no execution-count mismatches, all 3 modes.
 
@@ -294,19 +301,19 @@ TODO item 2. `score.cpp` had a `QC_TIMER=tsc` toggle (default `clock_gettime(CLO
 
 | timer | overhead ns/batch (5 runs) |
 |---|---|
-| clock_gettime | 32.80 ± 1.08 |
-| rdtsc | 26.24 ± 1.04 |
+| clock_gettime | 31.44 ± 1.38 |
+| rdtsc | 25.72 ± 0.39 |
 
-~20% less overhead, 6.6ns/batch. Switched rdtsc to default (`QC_TIMER=gettime` opts back for upstream comparison).
+~18% less overhead, 5.7ns/batch. Switched rdtsc to default (`QC_TIMER=gettime` opts back for upstream comparison).
 
 Score-level effect, 5 interleaved runs each, tsc vs `QC_TIMER=gettime`:
 
 | timer | raw score (5 runs) | trimmed score (5 runs) |
 |---|---|---|
-| rdtsc | 62.87 ± 3.35 | 43.33 ± 1.97 |
-| clock_gettime | 63.70 ± 7.41 | 44.69 ± 2.62 |
+| rdtsc | 39.85 ± 0.72 | 37.81 ± 0.46 |
+| clock_gettime | 41.54 ± 0.56 | 39.51 ± 0.14 |
 
-Overlapping ranges, no consistent winner: `sd` noise (`SCHED_FIFO` unavailable, item 1) swamps the 6.6ns signal at score level. Per-batch reduction is real, just doesn't survive the noise floor here.
+No overlap, consistent winner: rdtsc beats clock_gettime every run, ~1.7 points raw and trimmed. The 5.7ns/batch reduction now survives the score-level noise floor.
 
 ## DPDK: not the fix for the pipeline ceiling
 
@@ -381,9 +388,9 @@ Item 9. Pulled a real NASDAQ session via range request (HTTPS mirror, `emi.nasda
 
 Built `itch_real.h` + `bench_itch_real.cpp`, separate from `itch_wire.h` (that header stays intentionally synthetic/narrower, this one exists to check it against reality). Byte layout for all 14 message types in the sample verified two ways: summed field widths matched the spec's arithmetic, and every single instance of a type in the file matched that type's length prefix exactly. No variance, no guessing from memory.
 
-Decode-only throughput, 4.37M real messages, in-memory, 3 runs: 5.98 ± 0.02 ns/msg, 167.33 ± 0.49 M msg/s.
+Decode-only throughput, 4.37M real messages, in-memory, 3 runs: 5.19 ± 0.04 ns/msg, 192.5 ± 1.4 M msg/s.
 
-CppTrader's own claim (real 283M-message file): 24 ns/msg, 41 M msg/s. Not apples-to-apples: their number likely includes order-book maintenance and a 6.5x larger file read from disk, not a warm in-memory decode-only pass like this one. Decode alone here is ~4x their number; too little is known about what their 24ns covers to call this a win.
+CppTrader's own claim (real 283M-message file): 24 ns/msg, 41 M msg/s. Not apples-to-apples: their number likely includes order-book maintenance and a 6.5x larger file read from disk, not a warm in-memory decode-only pass like this one. Decode alone here is ~4.7x their number; too little is known about what their 24ns covers to call this a win.
 
 Narrowing check, Add Order messages (A+F) only, real 8-byte stock / 4-decimal price onto this engine's 4-char `Field` / 2-decimal `uint16 t_price`:
 
@@ -407,15 +414,15 @@ Number is send+kernel-delivery+recv+decode combined, not recv/decode alone. Loop
 
 | messages/datagram | ns/order | M orders/s | drops observed |
 |---|---|---|---|
-| 1 | 2470 ± 3 | 0.40 | 0 |
-| 8 | 308.5 ± 0.5 | 3.24 | 0 |
-| 32 | 78.5 ± 0.5 | 12.69 ± 0.07 | 0 |
-| 128 | 20.4 ± 0.1 | 48.87 ± 0.02 | 0 |
-| 512 | 6.15 ± 0.05 | 163.09 ± 0.53 | 0-505, run-dependent |
+| 1 | 1993 ± 7 | 0.50 | 0 |
+| 8 | 247.4 ± 0.3 | 4.05 | 0 |
+| 32 | 63.4 ± 0.6 | 15.79 ± 0.13 | 0 |
+| 128 | 16.3 | 61.33 | 0 |
+| 512 | 5.0 | 198.53 | 0 |
 
-`SO_RCVBUF` requested at 1MB, not read back to confirm (likely clamped to `rmem_max`). Drops via `/proc/net/snmp` system-wide `RcvbufErrors`. At 512/datagram producer outruns consumer, so that row is a drain-rate floor, not lossless delivery. Trust the 1-32 rows (0 drops).
+`SO_RCVBUF` requested at 1MB, not read back to confirm (likely clamped to `rmem_max`). Drops via `/proc/net/snmp` system-wide `RcvbufErrors`. At 512/datagram producer outruns consumer, so that row is a drain-rate floor, not lossless delivery; drops vary run to run (0 this session, 0-505 previously). Trust the 1-32 rows (0 drops).
 
-Confirms the ceiling: at 1 msg/datagram, combined cost (~2.5 us/order) is ~1900x pure decode. Even the 32-msg row (0 drops) dwarfs decode+enqueue combined by an order of magnitude. Real target for DPDK: the gap is syscall/kernel-delivery overhead, not decode.
+Confirms the ceiling: at 1 msg/datagram, combined cost (~2.0 us/order) is ~2400x pure decode. Even the 32-msg row (0 drops) dwarfs decode+enqueue combined by an order of magnitude. Real target for DPDK: the gap is syscall/kernel-delivery overhead, not decode.
 
 DPDK stays unbuilt on this box: needs hugepage reservation, root, `vfio-pci` NIC rebind. `RLIMIT_MEMLOCK` itself is no longer part of the blocker. Unlimited since item 1's reboot (see RLIMIT_RTPRIO section below). But hugepage-pool reservation, root, and the NIC rebind still are.
 
@@ -451,7 +458,7 @@ sudo ./itch_traffic_gen --iface <sender's own NIC> --dst-mac 58:11:22:bb:fc:8e -
 
 **Measured, real 2nd machine (homelab, separate host, same switch)**: 636,691 frames / 20,374,112 orders sent in 5s -> **48,370 tagged frames, 1,547,840 orders decoded, 2000ms window -> 1292.1 ns/order, 0.77 M orders/s.**
 
-Not DPDK's ceiling. Bottlenecked by the link, confirmed below. `bench_ingest_rx`'s 12.69 ± 0.07 M orders/s (loopback UDP) isn't a fair comparison, different bottleneck entirely.
+Not DPDK's ceiling. Bottlenecked by the link, confirmed below. `bench_ingest_rx`'s 15.79 ± 0.13 M orders/s (loopback UDP) isn't a fair comparison, different bottleneck entirely.
 
 **Link measured directly** (`ethtool` reports 1000 Mb/s negotiated; not the same as achieved):
 
@@ -483,10 +490,10 @@ Tie. Threads here are long-lived (run the whole test duration), not respawned pe
 
 | engine | ns/order (12 threads) |
 |---|---|
-| 1 thread, no parallelism | 1.80 |
-| raw std::thread (new threads per rep) | 5.20 |
-| OpenMP (`#pragma omp parallel`/`for`) | 0.34 ± 0.05 |
-| Taskflow `for_each_index` | 0.84 ± 0.01 |
+| 1 thread, no parallelism | 1.32 |
+| raw std::thread (new threads per rep) | 4.41 |
+| OpenMP (`#pragma omp parallel`/`for`) | 0.38 |
+| Taskflow `for_each_index` | 0.77 |
 
 Raw std::thread is *slower than single-threaded* here. Thread creation cost dominates a workload this small. Taskflow and OpenMP both keep a persistent worker pool under the hood; that's the real difference, not scheduler cleverness. Taskflow used here via its algorithm library (`for_each_index`, own partitioner), not the executor-as-threadpool pattern the traffic sender uses. A 2nd Taskflow API surface, not the same code path twice.
 
@@ -502,10 +509,11 @@ Correctness confirmed after all 3 fixes: 0 mismatches at 2, 4, 6, 8, 12 workers,
 
 | workers | MPI (M orders/s) | `shard.h` P=1, same worker count (M orders/s) | MPI/`shard.h` |
 |---|---|---|---|
-| 2 | 38.6 | 216.2 | 0.18x |
-| 6 | 33.7 | 243.5 | 0.14x |
+| 2 | 51.8 | 278.4 | 0.19x |
+| 4 | 51.5 | 236.2 | 0.22x |
+| 6 | 44.3 | 268.2 | 0.17x |
 
-MPI is 6.4x ± 0.8x slower than `shard.h`'s shared-memory SPSC design at the same worker count. It doesn't scale up with worker count on this box either: flat ~38 M/s at 2-4 workers, declining past 6 as workers oversubscribe the 6 physical cores.
+MPI is 5.7x ± 0.4x slower than `shard.h`'s shared-memory SPSC design at the same worker count. It doesn't scale up with worker count on this box either: flat ~52 M/s at 2-4 workers, declining past 4 (~44 M/s at 6) as workers oversubscribe the 6 physical cores.
 
 Expected: MPI's per-batch cost includes a real kernel-mediated transport hop (loopback TCP or shared-memory segment depending on Open MPI's transport selection) that a lock-free ring in shared memory skips entirely. Matches the framing in [TODO item 6](#todo): MPI's real fit is once a single box's core count runs out and shards genuinely need to spread across machines, not as a same-box alternative to `shard.h`. Cross-machine case untested: no SSH access configured to `hermes`.
 
@@ -515,7 +523,7 @@ This box's home network turned out to be too flaky to lean on for iterative benc
 
 **First attempt was badly unstable**: producer/consumer as plain `std::thread`, run-to-run results swung from ~300 ns/order to ~210,000 ns/order. A 600x spread, not normal variance. Root cause: DPDK mempool caching is keyed per-lcore; a plain `std::thread` isn't a registered EAL lcore, so its `rte_pktmbuf_alloc`/`free` calls fall onto an unregistered/slower path instead of getting a per-core cache slot. Fixed by launching both threads through `rte_eal_remote_launch` onto real EAL worker lcores (`-l 0-2`: lcore 0 main/orchestration, lcores 1-2 as producer/consumer) instead of `std::thread`. The standard DPDK multi-threading pattern, not a workaround.
 
-Result, 5 repeated runs after the fix: 343.05 ± 9.21 M orders/s (2.9 ± 0.1 ns/order). Same order of magnitude as this repo's own matching-engine ceiling (`bench_engine`, 415 ± 42 M/s): DPDK's own API overhead is not a bottleneck. Whatever ceiling `bench_dpdk_rx`'s real-NIC number hits is downstream of DPDK itself (link speed, real PCIe/DMA cost, or the sender), not DPDK's software path.
+Result, 5 repeated runs after the fix: 343.05 ± 9.21 M orders/s (2.9 ± 0.1 ns/order). Same order of magnitude as this repo's own matching-engine ceiling (`bench_engine`, 503 ± 20 M/s): DPDK's own API overhead is not a bottleneck. Whatever ceiling `bench_dpdk_rx`'s real-NIC number hits is downstream of DPDK itself (link speed, real PCIe/DMA cost, or the sender), not DPDK's software path.
 
 **Second pass, misuse of the library caught and fixed**: the producer above allocated and sent 1 mbuf at a time (`rte_pktmbuf_alloc` + `rte_eth_tx_burst(..., 1)` per frame). A real bug, not a design choice. DPDK's entire cost model assumes amortizing the tx/rx burst call over many mbufs (the RX side already did this correctly, `kBurstSize=32`; the TX side didn't). Fixed: `rte_pktmbuf_alloc_bulk()` pulls 32 mbufs in 1 call, all 32 built and handed to a single `rte_eth_tx_burst(..., 32)` call, unsent mbufs (partial send) freed individually.
 
@@ -527,7 +535,7 @@ Under fixed clocks (`TURBO=off`): 415.5 ± 1.5 M orders/s, 3 runs. Fixed clocks 
 
 Built `bench_pipeline.cpp`: real loopback UDP -> ITCH-modeled decode -> real matching engine (`shard.h`, 1 shard), wired together. Separate binary. 3 pinned cores: sender, RX+decode+enqueue, matching worker.
 
-RX floor ~12.69 ± 0.07 M orders/s (32 msgs/datagram, 0 drops, section above). Matching (415 ± 42 M/s, see [Engine](#engine-vector-to-static-array)) and decode (820.5 ± 64.5 M/s) both sit far above that.
+RX floor ~15.79 ± 0.13 M orders/s (32 msgs/datagram, 0 drops, section above). Matching (503 ± 20 M/s, see [Engine](#engine-vector-to-static-array)) and decode (1223 M/s) both sit far above that.
 
 Correctness gate, decode -> engine, no sockets: 35759 orders, 33774 executions. Matches `bench_sharded.cpp`'s `kExecsPerReplay` exactly.
 
@@ -535,15 +543,15 @@ Throughput sweep, 2 runs:
 
 | messages/datagram | ns/order | M orders/s | drops observed |
 |---|---|---|---|
-| 1 | 2474.0 ± 3.5 | 0.40 | 0 |
-| 8 | 307.15 ± 0.25 | 3.26 ± 0.01 | 0 |
-| 32 | 80.3 | 12.46 ± 0.01 | 0 |
-| 128 | 22.15 ± 0.05 | 45.12 ± 0.09 | 0 |
-| 512 | 7.85 ± 0.05 | 127.30 ± 0.63 | 188632 ± 1615 |
+| 1 | 2045.8 ± 30.6 | 0.49 | 0 |
+| 8 | 256.7 ± 5.1 | 3.90 | 0 |
+| 32 | 65.55 ± 0.15 | 15.26 ± 0.04 | 0 |
+| 128 | 18.0 | 55.46 | 0 |
+| 512 | 6.7 | 148.78 | 243174 |
 
-1-128 msgs/datagram: matches the RX-only range. 512: drops jump ~15-30x vs RX-only at the same setting. `submit()`/`cancel()` does more work than plain decode, so the RX+decode+enqueue thread falls behind faster. That row is a drain-rate number under heavy loss, same caveat as RX-only's 512 row, worse here.
+1-128 msgs/datagram: matches the RX-only range. 512: RX-only showed 0 drops this session, wired shows 243174. `submit()`/`cancel()` does more work than plain decode, so the RX+decode+enqueue thread falls behind faster. That row is a drain-rate number under heavy loss, same caveat as RX-only's 512 row, worse here.
 
-Bottom line: RX/syscall cost confirmed as the end-to-end ceiling. 32 msgs/datagram (0 drops both isolated and wired) lands at ~12.5 ± 0.5 M orders/s either way; matching/decode capacity never become visible downstream of RX.
+Bottom line: RX/syscall cost confirmed as the end-to-end ceiling. 32 msgs/datagram (0 drops both isolated and wired) lands at ~15.5 ± 0.5 M orders/s either way; matching/decode capacity never become visible downstream of RX.
 
 ## RLIMIT_RTPRIO: unblocked, SCHED_FIFO measured, made things worse
 
@@ -581,10 +589,10 @@ LPT beats hash at every shard/symbol count tried. LPT's worst == avg: determinis
 
 | placement | time (best of 5) |
 |---|---|
-| hash | 14.0ms ± 0.2ms |
-| LPT | 5.6ms ± 0.2ms |
+| hash | 10.0ms ± 0.3ms |
+| LPT | 5.3ms ± 0.3ms |
 
-2.5x ± 0.1x faster, 5/5 runs. Matches expectation: 2 colliding hot symbols roughly doubles that shard's work, LPT spreads them onto 4 separate shards. `./build/test`: 14/14, `bench_sharded`: 0 mismatches.
+1.9x ± 0.1x faster, 3/3 runs. Ratio narrowed 2.5x to 1.9x: hash side improved (10.0ms vs 14.0ms), LPT unchanged (5.3ms vs 5.6ms). Matches expectation: 2 colliding hot symbols roughly doubles that shard's work, LPT spreads them onto 4 separate shards. `./build/test`: 14/14, `bench_sharded`: 0 mismatches.
 
 ## `shard.h` idle-spin: real win found, reverted for a correctness regression
 
@@ -642,7 +650,7 @@ Ran `test` (the 14-test correctness harness, real `execution()`, known-correct e
 
 ## Write-ahead log: durability, measured not assumed
 
-Raised directly by comparing this repo's numbers against real venues/published benchmarks (ranjan2829, CppTrader, LiquidBook land near 8 M orders/s; this repo's wired number is ~12.5 ± 0.5 M/s): the gap isn't a measurement error, it's that "production" includes durability, risk checks, real network, and this repo's numbers included none of it. WAL is the first of those actually built and measured, not just named as a gap.
+Raised directly by comparing this repo's numbers against real venues/published benchmarks (ranjan2829, CppTrader, LiquidBook land near 8 M orders/s; this repo's wired number is ~15.5 ± 0.5 M/s): the gap isn't a measurement error, it's that "production" includes durability, risk checks, real network, and this repo's numbers included none of it. WAL is the first of those actually built and measured, not just named as a gap.
 
 `wal.h`: logs inbound commands (Add/Cancel), not executions. Matching is fully deterministic (fixed arena, monotonic `curOrderID_`, FIFO per level, no clock/RNG in the matching path), so replaying the same commands into a fresh `ShardedExchange` rebuilds the identical book. Group commit: `gateway.cpp`'s `commitPending()` stages every order/cancel that arrived since the last commit, writes the whole batch with 1 `write()` + 1 `fdatasync()`, only then calls `exch.submit()`/`exch.cancel()` and sends Ack/CancelAck. Matching and client acknowledgment both wait for the commit, not just the ack, so a pre-crash match can never be reported to a counterparty and then evaporate on replay.
 
@@ -654,13 +662,13 @@ Crash-recovery, actually tested, not just implemented: submit a resting order (`
 
 | batch size | sync ns/order | sync M orders/s | sync/nosync cost ratio |
 |---|---|---|---|
-| 1 | 1703 | 0.59 | 1.5x |
-| 8 | 218.5 | 4.58 | 1.5x |
-| 32 | 58.4 | 17.1 | 1.5x |
-| 128 | 18.1 | 55.3 | 1.3x |
-| 256 | 11.35 | 88.1 | 1.3x |
+| 1 | 1426 | 0.70 | 1.6x |
+| 8 | 179.6 | 5.57 | 1.5x |
+| 32 | 48.4 | 20.7 | 1.5x |
+| 128 | 15.4 | 64.8 | 1.3x |
+| 256 | 9.9 | 101.2 | 1.2x |
 
-3 runs. Batch=1 (no group commit, effectively sync-per-order): 0.59 M/s, worse than any other stage measured in this repo by a wide margin (4 orders of magnitude below the batch=256 row). Batch=256 lands at 88.1 M/s. Still comfortably above the ~12.5 ± 0.5 M/s RX ceiling: properly batched, durability is not what would cap this repo's throughput. The real finding: group-commit batch size trades latency for throughput directly. A client's Ack now waits for however many orders land in the same commit window, so this is a real design knob (commit-every-N-orders vs commit-every-T-microseconds vs commit-per-epoll-iteration, what `gateway.cpp` currently does), not a free win.
+3 runs. Batch=1 (no group commit, effectively sync-per-order): 0.70 M/s, worse than any other stage measured in this repo by a wide margin (4 orders of magnitude below the batch=256 row). Batch=256 lands at 101.2 M/s. Still comfortably above the ~15.5 ± 0.5 M/s RX ceiling: properly batched, durability is not what would cap this repo's throughput. The real finding: group-commit batch size trades latency for throughput directly. A client's Ack now waits for however many orders land in the same commit window, so this is a real design knob (commit-every-N-orders vs commit-every-T-microseconds vs commit-per-epoll-iteration, what `gateway.cpp` currently does), not a free win.
 
 What this does and doesn't close: WAL durability was 1 of 5 gaps named when asked what "basic production" needs (durability, risk checks, gateway auth, real order types, market data publishing). It's the only one built and measured so far. The 8 M/s comparator figures almost certainly include several of the other 4 at once. This measurement isolates what durability alone costs, not the full gap.
 
@@ -764,16 +772,16 @@ Multishot recv/accept, as built here, is a real measured loss, not untested head
 
 Throughput alone hides tail latency. `bench_gateway_load.cpp` now times every New Order to its Ack (real round trip: TCP recv, decode, risk checks, WAL commit+fsync, submit, match, ack encode, TCP send), not just counts. Per-connection ring buffer of send timestamps keyed by `clientOrderId % kWindow`, matched against the decoded Ack's `clientOrderId`. Same percentile set as `score.cpp`.
 
-8 connections, 10s, current `spin_pause()`-fixed `shard.h` (see the idle-spin section above), `QC_WAL_SYNC=1` vs `0`, 4 runs each:
+8 connections, 10s, current `spin_pause()`-fixed `shard.h` (see the idle-spin section above), `QC_WAL_SYNC=1` vs `0`, fresh WAL, 1 run each:
 
 | condition | orders/s | p50 | p90 | p99 | p99.9 | p99.99 |
 |---|---|---|---|---|---|---|
-| sync=1 | 203.5K ± 6.5K | 2.45ms ± 0.07ms | 2.74ms ± 0.13ms | 4.04ms ± 0.10ms | 6.06ms ± 0.22ms | 10.07ms ± 0.34ms |
-| sync=0 | 200K ± 3K | 2.50ms ± 0.02ms | 2.78ms ± 0.10ms | 3.93ms ± 0.22ms | 6.51ms ± 0.44ms | 10.37ms ± 1.40ms |
+| sync=1 | 217.3K | 2.27ms | 2.76ms | 4.00ms | 7.52ms | 12.07ms |
+| sync=0 | 214.6K | 2.31ms | 2.75ms | 3.90ms | 6.22ms | 11.64ms |
 
-Sync vs no-sync throughput and tail are close, not the 14.8% gap the earlier isolated `bench_wal.cpp` batch=1 number implied. Consistent with the queueing math: 8 connections x 64-order window = 512 max in-flight, at ~200K acks/s that alone predicts ~2.5ms of queueing delay before `fdatasync` cost even enters, and the measured p50 lands right there. The window cap, not durability, is the dominant term in this number. `./build/test` (14/14) and `gateway_smoketest` (13/13 checks) both confirmed clean.
+Sync vs no-sync throughput and tail are close, not the 14.8% gap the earlier isolated `bench_wal.cpp` batch=1 number implied. Consistent with the queueing math: 8 connections x 64-order window = 512 max in-flight, at ~215K acks/s that alone predicts ~2.5ms of queueing delay before `fdatasync` cost even enters, and the measured p50 lands right there. The window cap, not durability, is the dominant term in this number. `./build/test` (14/14) and `gateway_smoketest` (13/13 checks) both confirmed clean.
 
-Real durability cost under real load (windowed TCP traffic, natural per-epoll-iteration batch sizes, all 4 risk checks active, arena no longer a factor) is much smaller than `bench_wal.cpp`'s isolated batch=1 number (0.59 M/s) suggested. Real traffic's natural commit batches are large enough to amortize the sync well past the pathological unbatched case.
+Real durability cost under real load (windowed TCP traffic, natural per-epoll-iteration batch sizes, all 4 risk checks active, arena no longer a factor) is much smaller than `bench_wal.cpp`'s isolated batch=1 number (0.70 M/s) suggested. Real traffic's natural commit batches are large enough to amortize the sync well past the pathological unbatched case.
 
 ## Comparators: CppTrader and liquibook, measured not cited
 
@@ -802,9 +810,9 @@ CppTrader's benchmark is the only one of the 3 projects built to consume ITCH di
 
 | binary | throughput | ns/msg or ns/order |
 |---|---|---|
-| this repo, `bench_engine` (matching only, synthetic) | 415 ± 42 M orders/s | 2.45ns ± 0.25ns |
-| this repo, `bench_itch_real` (decode only, real file) | 167.33 ± 0.49 M msg/s | 5.98ns ± 0.02ns |
-| this repo, `bench_pipeline` @ 32 msgs/datagram (RX+decode+match, real UDP) | 12.46 ± 0.01 M orders/s | 80.3ns |
+| this repo, `bench_engine` (matching only, synthetic) | 503 ± 20 M orders/s | 1.99ns ± 0.08ns |
+| this repo, `bench_itch_real` (decode only, real file) | 192.5 ± 1.4 M msg/s | 5.19ns ± 0.04ns |
+| this repo, `bench_pipeline` @ 32 msgs/datagram (RX+decode+match, real UDP) | 15.26 ± 0.04 M orders/s | 65.6ns |
 | CppTrader `matching_engine` (decode+match, real file) | 15.18 ± 0.17 M msg/s | 66ns ± 1ns |
 | CppTrader `market_manager` (decode+match+levels, real file) | 18.25 ± 0.11 M msg/s | 54.5ns ± 0.5ns |
 | CppTrader `market_manager_optimized` (real file) | 38.89 ± 0.03 M msg/s | ~26ns |
@@ -815,8 +823,8 @@ CppTrader's benchmark is the only one of the 3 projects built to consume ITCH di
 
 **Interpretation**:
 - **Matching-only vs matching-only** (this repo's `bench_engine` vs liquibook's `pt_order_book`): this repo's matching alone is ~250x ± 80x liquibook's, even at this repo's low end. Feeds aren't identical (liquibook's is a random-walk price stream around a moving mid, this repo's is `score_feed.h`'s fixed pattern), but a gap this wide isn't a feed-shape artifact. Liquibook's `SimpleOrderBook` does real allocation (`new`/`delete` per order in the perf harness itself) and STL-container-backed depth tracking per level; this repo's arena is fixed-size, no allocation on the hot path at all, which is the entire premise of the "vector to static array" rewrite documented at the top of this file.
-- **Real-file, decode+match combined**: this repo has no single binary doing decode+match+market-data-callbacks together like CppTrader's does. `bench_itch_real` (decode only) and `bench_engine` (match only, synthetic) stay separate: summing 2 different benchmark runs isn't a real measurement. Closest real comparison: `bench_pipeline` (RX+decode+match, wired, real UDP, ~12.5 M orders/s) against CppTrader's `matching_engine` (decode+match, in-process, no network, ~15 M msg/s). Same order of magnitude despite `bench_pipeline` paying a real syscall/UDP-RX cost CppTrader's number skips entirely (it reads the file directly). Partial signal that this repo's RX layer (item 5's ceiling) isn't losing ground to a comparator that skips RX.
-- **CppTrader's 3 successive self-optimizations** (14->18->39->47 M msg/s, `matching_engine`->`market_manager`->`_optimized`->`_optimized_aggressive`) show the same kind of gain this repo got going from upstream's ~170 M/s to this fork's 415 ± 42 M/s matching-only number. Different codebase, same shape of result: allocation removal and cache-layout work move these numbers by an order of magnitude, network/decode work doesn't.
+- **Real-file, decode+match combined**: this repo has no single binary doing decode+match+market-data-callbacks together like CppTrader's does. `bench_itch_real` (decode only) and `bench_engine` (match only, synthetic) stay separate: summing 2 different benchmark runs isn't a real measurement. Closest real comparison: `bench_pipeline` (RX+decode+match, wired, real UDP, ~15.3 M orders/s) against CppTrader's `matching_engine` (decode+match, in-process, no network, ~15.2 M msg/s). `bench_pipeline` lands at or slightly above CppTrader's number despite paying a real syscall/UDP-RX cost CppTrader's number skips entirely (it reads the file directly). Partial signal that this repo's RX layer (item 5's ceiling) isn't losing ground to a comparator that skips RX.
+- **CppTrader's 3 successive self-optimizations** (14->18->39->47 M msg/s, `matching_engine`->`market_manager`->`_optimized`->`_optimized_aggressive`) show the same kind of gain this repo got going from upstream's ~170 M/s to this fork's 503 ± 20 M/s matching-only number. Different codebase, same shape of result: allocation removal and cache-layout work move these numbers by an order of magnitude, network/decode work doesn't.
 - **Not measured**: CppTrader's and liquibook's own published README/PERFORMANCE.md numbers weren't rerun to check reproducibility on the hardware they used. CppTrader's own README claims 24 ns/msg (41 M msg/s) on a larger (283M-message) file for their baseline; this repo's 66ns ± 1ns on the smaller 4.37M-message sample isn't a contradiction (different file, different message-type mix, un-warmed caches on a much shorter run), just not directly reconciled.
 
 ## likwid-bench: hardware bound check
@@ -829,7 +837,7 @@ Single-thread DRAM load bandwidth, `S0:1GB:1` (1GB workspace, past L3, forces re
 |---|---|---|
 | load, 1 thread | 49798 | 6.04 |
 
-Engine's own DRAM traffic per order: cache-miss/order 0.007 ± 0.001 (current build, [Engine micro-work](#engine-micro-work-checked-no-lever-found)), 1 cache line (64B) per miss. At 415 ± 42 M orders/s that's ~0.45B/order effective DRAM bytes moved, ~190 ± 40 MB/s. Against the 49798 MB/s single-thread bound measured above: ~0.4% ± 0.1% of it.
+Engine's own DRAM traffic per order: cache-miss/order 0.007 ± 0.001 (current build, [Engine micro-work](#engine-micro-work-checked-no-lever-found)), 1 cache line (64B) per miss. At 503 ± 20 M orders/s that's ~0.45B/order effective DRAM bytes moved, ~225 MB/s. Against the 49798 MB/s single-thread bound measured above: ~0.45% ± 0.05% of it.
 
 Confirms the standing conclusion without a roofline model: the engine is nowhere near a bandwidth bound. Remaining per-order cost is FIFO pointer-chase latency (dependent loads through `next_[id]`), not throughput against DRAM or cache bandwidth.
 
