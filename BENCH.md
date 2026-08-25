@@ -7,7 +7,13 @@ Build: `make` (wraps `cmake -G Ninja -B build && ninja -C build`). Every binary 
 `-DBENCH_NETWORK=OFF` skips every target that opens a real socket (UDP/TCP/DPDK NIC). Useful on a bad link, or to sanity-check the non-network tier alone:
 
 ```
-cmake -B build -DBENCH_NETWORK=OFF && ninja -C build
+cmake -G Ninja -B build -DBENCH_NETWORK=OFF && ninja -C build
+```
+
+The generator must match what's already recorded in `build/CMakeCache.txt`. A bare `cmake -B build` (no `-G`) defaults to **Unix Makefiles** and writes a `Makefile`, not `build.ninja` — then `ninja -C build` fails with "No such file or directory". CMake refuses to switch generators in place, so if the dir was ever configured without `-G Ninja`, wipe it first:
+
+```
+rm -rf build && cmake -G Ninja -B build -DBENCH_NETWORK=OFF && ninja -C build
 ```
 
 ## Correctness
