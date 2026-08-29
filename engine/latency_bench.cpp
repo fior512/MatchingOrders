@@ -31,6 +31,10 @@
 // whether a batch's fast/slow split looks patterned, not for the real
 // measurement.
 
+#include <sched.h>
+#include <time.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -40,10 +44,7 @@
 #include <deque>
 #include <map>
 #include <memory>
-#include <sched.h>
 #include <string>
-#include <time.h>
-#include <unistd.h>
 #include <vector>
 
 #include "order_book.h"
@@ -54,7 +55,8 @@ void execution(t_execution exec) { (void)exec; }
 namespace {
 
 constexpr int kSamples = 200000;
-constexpr size_t kRestingDepthCap = 8;  // phase 1: bound FIFO depth, see header comment
+constexpr size_t kRestingDepthCap =
+    8;  // phase 1: bound FIFO depth, see header comment
 
 static inline uint64_t rdtsc_now() {
   unsigned lo, hi;
@@ -73,7 +75,7 @@ double calibrateTscNsPerTick() {
   const uint64_t t1 = rdtsc_now();
   clock_gettime(CLOCK_MONOTONIC, &b);
   const double ns = static_cast<double>((b.tv_sec - a.tv_sec) * 1000000000LL +
-                                         (b.tv_nsec - a.tv_nsec));
+                                        (b.tv_nsec - a.tv_nsec));
   return ns / static_cast<double>(t1 - t0);
 }
 
@@ -118,39 +120,47 @@ struct Result {
 // it lives in 2-4 rows, and the tail row is exactly the part a smooth
 // N-bin histogram would smear into noise.
 void report(const Result& r, double ns_per_tick, double timerOverheadNs) {
-  const double mean_ticks =
-      [&] {
-        double s = 0;
-        for (auto& [t, c] : r.tickCounts) s += static_cast<double>(t * c);
-        return s / static_cast<double>(r.total);
-      }();
+  const double mean_ticks = [&] {
+    double s = 0;
+    for (auto& [t, c] : r.tickCounts) s += static_cast<double>(t * c);
+    return s / static_cast<double>(r.total);
+  }();
   const double mean_ns = mean_ticks * ns_per_tick;
   const double net_ns = mean_ns - timerOverheadNs;
   printf("%s\n", r.name);
   printf("  mean %.2f ns (net of ~%.2f ns timer: %.2f ns)   %.1f M ops/sec\n",
-         mean_ns, timerOverheadNs, net_ns, 1e3 / mean_ns);
+         mean_ns,
+         timerOverheadNs,
+         net_ns,
+         1e3 / mean_ns);
 
-  std::vector<std::pair<uint64_t, uint64_t>> rows(r.tickCounts.begin(), r.tickCounts.end());
-  std::sort(rows.begin(), rows.end(),
-            [](auto& a, auto& b) { return a.second > b.second; });
+  std::vector<std::pair<uint64_t, uint64_t>> rows(r.tickCounts.begin(),
+                                                  r.tickCounts.end());
+  std::sort(rows.begin(), rows.end(), [](auto& a, auto& b) {
+    return a.second > b.second;
+  });
 
   uint64_t tailCount = 0;
   uint64_t tailMaxTicks = 0;
   for (auto& [ticks, count] : rows) {
-    const double frac = static_cast<double>(count) / static_cast<double>(r.total);
+    const double frac =
+        static_cast<double>(count) / static_cast<double>(r.total);
     if (frac >= 0.0005) {
-      printf("  %8.2f ns  x%-8llu (%5.2f%%)\n", static_cast<double>(ticks) * ns_per_tick,
-             static_cast<unsigned long long>(count), frac * 100.0);
+      printf("  %8.2f ns  x%-8llu (%5.2f%%)\n",
+             static_cast<double>(ticks) * ns_per_tick,
+             static_cast<unsigned long long>(count),
+             frac * 100.0);
     } else {
       tailCount += count;
       tailMaxTicks = std::max(tailMaxTicks, ticks);
     }
   }
   if (tailCount > 0) {
-    printf("  tail (scheduler/interrupt noise): x%llu (%.3f%%), max %.2f ns\n",
-           static_cast<unsigned long long>(tailCount),
-           100.0 * static_cast<double>(tailCount) / static_cast<double>(r.total),
-           static_cast<double>(tailMaxTicks) * ns_per_tick);
+    printf(
+        "  tail (scheduler/interrupt noise): x%llu (%.3f%%), max %.2f ns\n",
+        static_cast<unsigned long long>(tailCount),
+        100.0 * static_cast<double>(tailCount) / static_cast<double>(r.total),
+        static_cast<double>(tailMaxTicks) * ns_per_tick);
   }
   printf("\n");
 }
@@ -159,15 +169,23 @@ void report(const Result& r, double ns_per_tick, double timerOverheadNs) {
 // one bar per row above the 0.05%% cutoff plus one "tail" bar. Geometry is
 // computed here, not by hand in the write-up, so a wrong bar height is a
 // bug in this function, not a copy-paste arithmetic slip.
-void emitSvgRows(const Result& r, double ns_per_tick, double plotX, double plotY,
-                  double plotW, double plotH) {
-  std::vector<std::pair<uint64_t, uint64_t>> rows(r.tickCounts.begin(), r.tickCounts.end());
-  std::sort(rows.begin(), rows.end(), [](auto& a, auto& b) { return a.first < b.first; });
+void emitSvgRows(const Result& r,
+                 double ns_per_tick,
+                 double plotX,
+                 double plotY,
+                 double plotW,
+                 double plotH) {
+  std::vector<std::pair<uint64_t, uint64_t>> rows(r.tickCounts.begin(),
+                                                  r.tickCounts.end());
+  std::sort(rows.begin(), rows.end(), [](auto& a, auto& b) {
+    return a.first < b.first;
+  });
 
   std::vector<std::pair<double, uint64_t>> bars;  // ns, count
   uint64_t tailCount = 0;
   for (auto& [ticks, count] : rows) {
-    const double frac = static_cast<double>(count) / static_cast<double>(r.total);
+    const double frac =
+        static_cast<double>(count) / static_cast<double>(r.total);
     if (frac >= 0.0005) {
       bars.emplace_back(static_cast<double>(ticks) * ns_per_tick, count);
     } else {
@@ -188,15 +206,32 @@ void emitSvgRows(const Result& r, double ns_per_tick, double plotX, double plotY
     const double x = plotX + gap * static_cast<double>(i) + (gap - barW) / 2.0;
     const double y = plotY + plotH - h;
     if (bars[i].first < 0) {
-      printf("<rect class=\"bar-tail\" x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\"><title>tail: %llu</title></rect>\n",
-             x, y, barW, h, static_cast<unsigned long long>(bars[i].second));
+      printf(
+          "<rect class=\"bar-tail\" x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" "
+          "height=\"%.1f\"><title>tail: %llu</title></rect>\n",
+          x,
+          y,
+          barW,
+          h,
+          static_cast<unsigned long long>(bars[i].second));
     } else {
-      printf("<rect class=\"bar\" x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\"><title>%.2f ns: %llu</title></rect>\n",
-             x, y, barW, h, bars[i].first, static_cast<unsigned long long>(bars[i].second));
+      printf(
+          "<rect class=\"bar\" x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" "
+          "height=\"%.1f\"><title>%.2f ns: %llu</title></rect>\n",
+          x,
+          y,
+          barW,
+          h,
+          bars[i].first,
+          static_cast<unsigned long long>(bars[i].second));
     }
-    printf("<text class=\"bar-label\" x=\"%.1f\" y=\"%.1f\">%s</text>\n", x + barW / 2.0,
-           plotY + plotH + 12,
-           bars[i].first < 0 ? "tail" : (std::to_string(static_cast<int>(bars[i].first)) + "ns").c_str());
+    printf(
+        "<text class=\"bar-label\" x=\"%.1f\" y=\"%.1f\">%s</text>\n",
+        x + barW / 2.0,
+        plotY + plotH + 12,
+        bars[i].first < 0
+            ? "tail"
+            : (std::to_string(static_cast<int>(bars[i].first)) + "ns").c_str());
   }
 }
 
@@ -241,7 +276,8 @@ constexpr int kDistNumBatches = 2000000;  // phase 1 (add, no cross)
 // (stddev/mean ~4-9x smaller - see the panel comparison from an earlier
 // pass), so they get 5x the batches: more raw points for the KDE, and
 // deeper tail exploration for the same distinct-value ceiling.
-constexpr int kDistNumBatchesHi = 10000000;  // phase 2 (cancel), phase 3 (add crossing)
+constexpr int kDistNumBatchesHi =
+    10000000;  // phase 2 (cancel), phase 3 (add crossing)
 
 // Order ids never get reused (order_book.cpp's curOrderID_ only
 // increments) and size_/trader_/next_ are fixed arrays sized
@@ -270,7 +306,9 @@ DistStats computeStats(std::vector<double> v) {  // by value: sorts its own copy
   double sq = 0;
   for (double x : v) sq += (x - s.mean) * (x - s.mean);
   s.stddev = std::sqrt(sq / static_cast<double>(v.size()));
-  auto pct = [&](double p) { return v[static_cast<size_t>(p * static_cast<double>(v.size() - 1))]; };
+  auto pct = [&](double p) {
+    return v[static_cast<size_t>(p * static_cast<double>(v.size() - 1))];
+  };
   s.p1 = pct(0.01);
   s.p10 = pct(0.10);
   s.p25 = pct(0.25);
@@ -333,12 +371,18 @@ double niceStep(double range, int targetTicks) {
 // real percentiles by the caller. Samples outside on either side are
 // counted (not smeared into the edge bins) so the plotted range stays
 // about the real bulk and nothing is silently dropped.
-std::vector<HistBin> buildHistogram(const std::vector<double>& v, int nbins, double lo, double hi, uint64_t* below,
-                                     uint64_t* above) {
+std::vector<HistBin> buildHistogram(const std::vector<double>& v,
+                                    int nbins,
+                                    double lo,
+                                    double hi,
+                                    uint64_t* below,
+                                    uint64_t* above) {
   std::vector<HistBin> bins(static_cast<size_t>(nbins));
   const double w = (hi - lo) / static_cast<double>(nbins);
   for (int i = 0; i < nbins; ++i) {
-    bins[static_cast<size_t>(i)] = {lo + static_cast<double>(i) * w, lo + static_cast<double>(i + 1) * w, 0};
+    bins[static_cast<size_t>(i)] = {lo + static_cast<double>(i) * w,
+                                    lo + static_cast<double>(i + 1) * w,
+                                    0};
   }
   *below = 0;
   *above = 0;
@@ -371,7 +415,8 @@ std::string fmt2(double v) {
 // "0.5%" is the same number with less noise.
 std::string fmtFreqPct(double pct) {
   char buf[32];
-  const int decimals = pct >= 1.0 ? 2 : (pct >= 0.01 ? 3 : (pct >= 0.0001 ? 5 : 7));
+  const int decimals =
+      pct >= 1.0 ? 2 : (pct >= 0.01 ? 3 : (pct >= 0.0001 ? 5 : 7));
   snprintf(buf, sizeof(buf), "%.*f", decimals, pct);
   std::string s(buf);
   if (s.find('.') != std::string::npos) {
@@ -386,36 +431,84 @@ std::string fmtFreqPct(double pct) {
 // the "ns/order" title - both are vertically clear of the y-axis
 // frequency labels (which live inside [py, py+ph]) and of the panel
 // title, instead of floating at the top where they collided with both.
-void writeBreakMark(FILE* f, double x, double axisY, double labelY, bool atRight, const std::string& label) {
+void writeBreakMark(FILE* f,
+                    double x,
+                    double axisY,
+                    double labelY,
+                    bool atRight,
+                    const std::string& label) {
   const double dx = atRight ? 1.0 : -1.0;
-  fprintf(f, "<line class=\"axis-line\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\"/>\n", x - dx * 6, axisY - 4,
-          x + dx * 2, axisY + 8);
-  fprintf(f, "<line class=\"axis-line\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\"/>\n", x - dx * 1, axisY - 4,
-          x + dx * 7, axisY + 8);
-  fprintf(f, "<text class=\"axis-label\" x=\"%.1f\" y=\"%.1f\" text-anchor=\"%s\">%s</text>\n", x, labelY,
-          atRight ? "end" : "start", label.c_str());
+  fprintf(f,
+          "<line class=\"axis-line\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" "
+          "y2=\"%.1f\"/>\n",
+          x - dx * 6,
+          axisY - 4,
+          x + dx * 2,
+          axisY + 8);
+  fprintf(f,
+          "<line class=\"axis-line\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" "
+          "y2=\"%.1f\"/>\n",
+          x - dx * 1,
+          axisY - 4,
+          x + dx * 7,
+          axisY + 8);
+  fprintf(f,
+          "<text class=\"axis-label\" x=\"%.1f\" y=\"%.1f\" "
+          "text-anchor=\"%s\">%s</text>\n",
+          x,
+          labelY,
+          atRight ? "end" : "start",
+          label.c_str());
 }
 
 // One panel: filled step-histogram over a nice-rounded [p1, p99] range,
 // nice 1/2/5-per-decade frequency y-axis, and p50/p90/p99 markers. All
 // geometry (pixel coordinates) is computed here from the real bin
 // counts, not placed by hand afterward.
-void writeDistPanel(FILE* f, const char* title, const std::vector<HistBin>& bins, uint64_t below, uint64_t above,
-                     const DistStats& stats, double px, double py, double pw, double ph, int numBatches,
-                     bool withKde) {
+void writeDistPanel(FILE* f,
+                    const char* title,
+                    const std::vector<HistBin>& bins,
+                    uint64_t below,
+                    uint64_t above,
+                    const DistStats& stats,
+                    double px,
+                    double py,
+                    double pw,
+                    double ph,
+                    int numBatches,
+                    bool withKde) {
   uint64_t maxCount = 1;
   for (auto& b : bins) maxCount = std::max(maxCount, b.count);
   const double total = static_cast<double>(numBatches);
 
-  fprintf(f, "<text x=\"%.1f\" y=\"%.1f\" class=\"panel-title\">%s</text>\n", px, py - 32, title);
   fprintf(f,
-          "<text class=\"axis-title\" x=\"%.1f\" y=\"%.1f\" text-anchor=\"end\" "
-          "transform=\"rotate(-90 %.1f %.1f)\">frequency (log)</text>\n",
-          px - 75, py, px - 75, py);
+          "<text x=\"%.1f\" y=\"%.1f\" class=\"panel-title\">%s</text>\n",
+          px,
+          py - 32,
+          title);
+  fprintf(
+      f,
+      "<text class=\"axis-title\" x=\"%.1f\" y=\"%.1f\" text-anchor=\"end\" "
+      "transform=\"rotate(-90 %.1f %.1f)\">frequency (log)</text>\n",
+      px - 75,
+      py,
+      px - 75,
+      py);
 
-  fprintf(f, "<line class=\"axis-line\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\"/>\n", px, py + ph, px + pw,
+  fprintf(f,
+          "<line class=\"axis-line\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" "
+          "y2=\"%.1f\"/>\n",
+          px,
+          py + ph,
+          px + pw,
           py + ph);
-  fprintf(f, "<line class=\"axis-line\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\"/>\n", px, py, px, py + ph);
+  fprintf(f,
+          "<line class=\"axis-line\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" "
+          "y2=\"%.1f\"/>\n",
+          px,
+          py,
+          px,
+          py + ph);
 
   // Log y-axis on frequency (count/total), gridlines at nice 1/2/5 x 10^k
   // values (the standard log-axis convention) instead of raw count
@@ -436,10 +529,21 @@ void writeDistPanel(FILE* f, const char* title, const std::vector<HistBin>& bins
     for (double m : {1.0, 2.0, 5.0}) {
       const double freq = m * std::pow(10.0, e);
       if (freq > topFreq * 1.0001) continue;
-      const double frac = std::clamp((logv(freq) - logMin) / (logMax - logMin), 0.0, 1.0);
+      const double frac =
+          std::clamp((logv(freq) - logMin) / (logMax - logMin), 0.0, 1.0);
       const double y = py + ph - frac * ph;
-      fprintf(f, "<line class=\"grid\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\"/>\n", px, y, px + pw, y);
-      fprintf(f, "<text class=\"axis-label\" x=\"%.1f\" y=\"%.1f\" text-anchor=\"end\">%s</text>\n", px - 10, y + 3,
+      fprintf(f,
+              "<line class=\"grid\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" "
+              "y2=\"%.1f\"/>\n",
+              px,
+              y,
+              px + pw,
+              y);
+      fprintf(f,
+              "<text class=\"axis-label\" x=\"%.1f\" y=\"%.1f\" "
+              "text-anchor=\"end\">%s</text>\n",
+              px - 10,
+              y + 3,
               fmtFreqPct(freq * 100.0).c_str());
     }
   }
@@ -449,11 +553,13 @@ void writeDistPanel(FILE* f, const char* title, const std::vector<HistBin>& bins
   auto yOf = [&](uint64_t c) {
     if (c == 0) return py + ph;
     const double freq = static_cast<double>(c) / total;
-    const double frac = std::clamp((logv(freq) - logMin) / (logMax - logMin), 0.0, 1.0);
+    const double frac =
+        std::clamp((logv(freq) - logMin) / (logMax - logMin), 0.0, 1.0);
     return py + ph - frac * ph;
   };
 
-  std::string path = "M " + fmt2(xOf(bins.front().lo)) + " " + fmt2(py + ph) + " ";
+  std::string path =
+      "M " + fmt2(xOf(bins.front().lo)) + " " + fmt2(py + ph) + " ";
   for (auto& b : bins) {
     path += "L " + fmt2(xOf(b.lo)) + " " + fmt2(yOf(b.count)) + " ";
     path += "L " + fmt2(xOf(b.hi)) + " " + fmt2(yOf(b.count)) + " ";
@@ -471,20 +577,21 @@ void writeDistPanel(FILE* f, const char* title, const std::vector<HistBin>& bins
   if (withKde) {
     const uint64_t nInRange = static_cast<uint64_t>(total) - below - above;
     if (nInRange > 1) {
-      const double bw =
-          std::max(1.06 * stats.stddev * std::pow(static_cast<double>(nInRange), -0.2),
-                   (hi - lo) / static_cast<double>(bins.size()));
+      const double bw = std::max(
+          1.06 * stats.stddev * std::pow(static_cast<double>(nInRange), -0.2),
+          (hi - lo) / static_cast<double>(bins.size()));
       // kdeCount(x) = binWidth/(bw*sqrt(2*pi)) * sum_i count_i * exp(-0.5*z_i^2)
       // is the expected bin count a smooth density would produce at x -
       // directly comparable to the histogram's own bar heights, with the
       // 1/n from the density and the *n back from "expected count" having
       // already cancelled (no separate n term needed here).
-      const double norm =
-          (bins.front().hi - bins.front().lo) / (bw * std::sqrt(2.0 * 3.14159265358979323846));
+      const double norm = (bins.front().hi - bins.front().lo) /
+                          (bw * std::sqrt(2.0 * 3.14159265358979323846));
       constexpr int kKdePoints = 220;
       std::string kdePath;
       for (int k = 0; k < kKdePoints; ++k) {
-        const double x = lo + (hi - lo) * static_cast<double>(k) / static_cast<double>(kKdePoints - 1);
+        const double x = lo + (hi - lo) * static_cast<double>(k) /
+                                  static_cast<double>(kKdePoints - 1);
         double kernelSum = 0;
         for (auto& b : bins) {
           const double center = (b.lo + b.hi) / 2.0;
@@ -506,13 +613,25 @@ void writeDistPanel(FILE* f, const char* title, const std::vector<HistBin>& bins
   const double xStep = niceStep(hi - lo, 7);
   for (double v = lo; v <= hi + xStep * 1e-6; v += xStep) {
     const double x = xOf(v);
-    fprintf(f, "<line class=\"axis-tick\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\"/>\n", x, py + ph, x,
+    fprintf(f,
+            "<line class=\"axis-tick\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" "
+            "y2=\"%.1f\"/>\n",
+            x,
+            py + ph,
+            x,
             py + ph + 4);
-    fprintf(f, "<text class=\"axis-label\" x=\"%.1f\" y=\"%.1f\" text-anchor=\"middle\">%.2f</text>\n", x,
-            py + ph + 16, v);
+    fprintf(f,
+            "<text class=\"axis-label\" x=\"%.1f\" y=\"%.1f\" "
+            "text-anchor=\"middle\">%.2f</text>\n",
+            x,
+            py + ph + 16,
+            v);
   }
-  fprintf(f, "<text class=\"axis-title\" x=\"%.1f\" y=\"%.1f\" text-anchor=\"middle\">ns/order</text>\n",
-          px + pw / 2, py + ph + 30);
+  fprintf(f,
+          "<text class=\"axis-title\" x=\"%.1f\" y=\"%.1f\" "
+          "text-anchor=\"middle\">ns/order</text>\n",
+          px + pw / 2,
+          py + ph + 30);
 
   // Percentile markers: p50/p90/p99 only - p1/p99 already set the plot
   // range itself, and p10/p99.9 were redundant with p50/p90 and the
@@ -521,12 +640,23 @@ void writeDistPanel(FILE* f, const char* title, const std::vector<HistBin>& bins
     double v;
     const char* label;
   };
-  const Pctl pctls[] = {{stats.p50, "p50"}, {stats.p90, "p90"}, {stats.p99, "p99"}};
+  const Pctl pctls[] = {
+      {stats.p50, "p50"}, {stats.p90, "p90"}, {stats.p99, "p99"}};
   for (const auto& p : pctls) {
     if (p.v < lo || p.v > hi) continue;
     const double x = xOf(p.v);
-    fprintf(f, "<line class=\"marker\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\"/>\n", x, py, x, py + ph);
-    fprintf(f, "<text class=\"marker-label\" x=\"%.1f\" y=\"%.1f\">%s</text>\n", x, py - 10, p.label);
+    fprintf(f,
+            "<line class=\"marker\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" "
+            "y2=\"%.1f\"/>\n",
+            x,
+            py,
+            x,
+            py + ph);
+    fprintf(f,
+            "<text class=\"marker-label\" x=\"%.1f\" y=\"%.1f\">%s</text>\n",
+            x,
+            py - 10,
+            p.label);
   }
 
   // The plot deliberately clips at [p1, p99] (see kDistBatch/buildHistogram
@@ -534,23 +664,37 @@ void writeDistPanel(FILE* f, const char* title, const std::vector<HistBin>& bins
   // this range is drawn to resolve. Mark both cuts with a break glyph
   // instead of letting the axis just stop with no explanation.
   if (below > 0) {
-    writeBreakMark(f, px, py + ph, py + ph + 44, false, std::to_string(below) + " below p1");
+    writeBreakMark(f,
+                   px,
+                   py + ph,
+                   py + ph + 44,
+                   false,
+                   std::to_string(below) + " below p1");
   }
   if (above > 0) {
-    writeBreakMark(f, px + pw, py + ph, py + ph + 44, true,
-                    std::to_string(above) + " above p99 (incl p99.9 = " + fmt2(stats.p999) + ")");
+    writeBreakMark(f,
+                   px + pw,
+                   py + ph,
+                   py + ph + 44,
+                   true,
+                   std::to_string(above) +
+                       " above p99 (incl p99.9 = " + fmt2(stats.p999) + ")");
   }
 }
 
-void writeDistSvg(const char* path, const char* titles[3], const std::vector<double> perOrderNs[3]) {
+void writeDistSvg(const char* path,
+                  const char* titles[3],
+                  const std::vector<double> perOrderNs[3]) {
   // One file per phase (was one file, 3 stacked panels) - each phase is
   // an independent measurement, so nothing is lost splitting them, and a
   // reader who only cares about one operation isn't handed the other two.
   static const char* kSlugs[3] = {"add_no_cross", "cancel", "add_crossing"};
   const std::string basePath(path);
   const size_t dot = basePath.find_last_of('.');
-  const std::string stem = dot == std::string::npos ? basePath : basePath.substr(0, dot);
-  const std::string ext = dot == std::string::npos ? ".svg" : basePath.substr(dot);
+  const std::string stem =
+      dot == std::string::npos ? basePath : basePath.substr(0, dot);
+  const std::string ext =
+      dot == std::string::npos ? ".svg" : basePath.substr(dot);
 
   for (int i = 0; i < 3; ++i) {
     const std::string outPath = stem + "_" + kSlugs[i] + ext;
@@ -576,38 +720,62 @@ void writeDistSvg(const char* path, const char* titles[3], const std::vector<dou
     const int distinct = countDistinctInRange(perOrderNs[i], lo, hi);
     const int desiredBins = std::clamp(distinct, 10, 400);
     const double rawBinWidth = (hi - lo) / static_cast<double>(desiredBins);
-    const int subdiv = std::max(1, static_cast<int>(std::lround(xStep / rawBinWidth)));
+    const int subdiv =
+        std::max(1, static_cast<int>(std::lround(xStep / rawBinWidth)));
     const double binWidth = xStep / subdiv;
-    const int nbins = std::max(1, static_cast<int>(std::lround((hi - lo) / binWidth)));
+    const int nbins =
+        std::max(1, static_cast<int>(std::lround((hi - lo) / binWidth)));
 
     uint64_t below = 0, above = 0;
-    const std::vector<HistBin> bins = buildHistogram(perOrderNs[i], nbins, lo, hi, &below, &above);
+    const std::vector<HistBin> bins =
+        buildHistogram(perOrderNs[i], nbins, lo, hi, &below, &above);
 
     constexpr double W = 900, panelH = 220, marginTop = 60, marginBottom = 70;
     constexpr double H = marginTop + panelH + marginBottom;
 
     fprintf(f, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    fprintf(f,
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %.0f %.0f\" "
-            "font-family=\"IBM Plex Mono, ui-monospace, monospace\">\n",
-            W, H);
-    fprintf(f,
-            "<style>\n"
-            "  .bg { fill: #ffffff; }\n"
-            "  .panel-title { font-size: 13px; font-weight: 600; fill: #1a1a1a; }\n"
-            "  .axis-line { stroke: #1a1a1a; stroke-width: 1; }\n"
-            "  .axis-tick { stroke: #1a1a1a; stroke-width: 1; }\n"
-            "  .axis-label { font-size: 9px; fill: #555555; }\n"
-            "  .axis-title { font-size: 10px; fill: #555555; }\n"
-            "  .grid { stroke: #e4e4e4; stroke-width: 1; }\n"
-            "  .hist-area { fill: #3b6ea5; fill-opacity: 0.85; stroke: #234a72; stroke-width: 1; }\n"
-            "  .marker { stroke: #1a1a1a; stroke-width: 1; stroke-dasharray: 3 2; }\n"
-            "  .marker-label { font-size: 9px; fill: #1a1a1a; text-anchor: middle; }\n"
-            "  .kde-line { fill: none; stroke: #c0392b; stroke-width: 1.5; }\n"
-            "</style>\n");
-    fprintf(f, "<rect class=\"bg\" x=\"0\" y=\"0\" width=\"%.0f\" height=\"%.0f\"/>\n", W, H);
+    fprintf(
+        f,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %.0f %.0f\" "
+        "font-family=\"IBM Plex Mono, ui-monospace, monospace\">\n",
+        W,
+        H);
+    fprintf(
+        f,
+        "<style>\n"
+        "  .bg { fill: #ffffff; }\n"
+        "  .panel-title { font-size: 13px; font-weight: 600; fill: #1a1a1a; }\n"
+        "  .axis-line { stroke: #1a1a1a; stroke-width: 1; }\n"
+        "  .axis-tick { stroke: #1a1a1a; stroke-width: 1; }\n"
+        "  .axis-label { font-size: 9px; fill: #555555; }\n"
+        "  .axis-title { font-size: 10px; fill: #555555; }\n"
+        "  .grid { stroke: #e4e4e4; stroke-width: 1; }\n"
+        "  .hist-area { fill: #3b6ea5; fill-opacity: 0.85; stroke: #234a72; "
+        "stroke-width: 1; }\n"
+        "  .marker { stroke: #1a1a1a; stroke-width: 1; stroke-dasharray: 3 2; "
+        "}\n"
+        "  .marker-label { font-size: 9px; fill: #1a1a1a; text-anchor: middle; "
+        "}\n"
+        "  .kde-line { fill: none; stroke: #c0392b; stroke-width: 1.5; }\n"
+        "</style>\n");
+    fprintf(
+        f,
+        "<rect class=\"bg\" x=\"0\" y=\"0\" width=\"%.0f\" height=\"%.0f\"/>\n",
+        W,
+        H);
 
-    writeDistPanel(f, titles[i], bins, below, above, stats, 105, marginTop, W - 175, panelH, numBatches, withKde);
+    writeDistPanel(f,
+                   titles[i],
+                   bins,
+                   below,
+                   above,
+                   stats,
+                   105,
+                   marginTop,
+                   W - 175,
+                   panelH,
+                   numBatches,
+                   withKde);
 
     fprintf(f, "</svg>\n");
     fclose(f);
@@ -616,13 +784,32 @@ void writeDistSvg(const char* path, const char* titles[3], const std::vector<dou
     // Distribution text moved out of the SVG (readme copy, not a chart
     // element) - printed here instead of drawn.
     printf(
-        "%s: %d batches x %d orders/batch, %d distinct sums in [p1,p99], %d bins\n"
-        "  mean %.3f ns  stddev %.3f  p1 %.3f  p10 %.3f  p25 %.3f  p50 %.3f  p75 %.3f  p90 %.3f  p99 %.3f  "
+        "%s: %d batches x %d orders/batch, %d distinct sums in [p1,p99], %d "
+        "bins\n"
+        "  mean %.3f ns  stddev %.3f  p1 %.3f  p10 %.3f  p25 %.3f  p50 %.3f  "
+        "p75 %.3f  p90 %.3f  p99 %.3f  "
         "p99.9 %.3f\n"
-        "  plotted range [%.3f, %.3f]  %llu below p1  %llu above p99 (off-scale, excluded from the plot)\n\n",
-        titles[i], numBatches, kDistBatch, distinct, nbins, stats.mean, stats.stddev, stats.p1, stats.p10,
-        stats.p25, stats.p50, stats.p75, stats.p90, stats.p99, stats.p999, lo, hi,
-        static_cast<unsigned long long>(below), static_cast<unsigned long long>(above));
+        "  plotted range [%.3f, %.3f]  %llu below p1  %llu above p99 "
+        "(off-scale, excluded from the plot)\n\n",
+        titles[i],
+        numBatches,
+        kDistBatch,
+        distinct,
+        nbins,
+        stats.mean,
+        stats.stddev,
+        stats.p1,
+        stats.p10,
+        stats.p25,
+        stats.p50,
+        stats.p75,
+        stats.p90,
+        stats.p99,
+        stats.p999,
+        lo,
+        hi,
+        static_cast<unsigned long long>(below),
+        static_cast<unsigned long long>(above));
   }
 }
 
@@ -713,8 +900,12 @@ int main(int argc, char** argv) {
     }
   }
 
-  printf("latency_bench: %d samples/phase, rdtsc, %.4f ns/tick, timer overhead %.2f ns (median)\n\n",
-         kSamples, ns_per_tick, timerOverheadNs);
+  printf(
+      "latency_bench: %d samples/phase, rdtsc, %.4f ns/tick, timer overhead "
+      "%.2f ns (median)\n\n",
+      kSamples,
+      ns_per_tick,
+      timerOverheadNs);
   report(addNoCross, ns_per_tick, timerOverheadNs);
   report(cancelOp, ns_per_tick, timerOverheadNs);
   report(addCross, ns_per_tick, timerOverheadNs);
@@ -749,13 +940,16 @@ int main(int argc, char** argv) {
       while (done < kDistNumBatches) {
         auto book = std::make_unique<OB::OrderBook>();
         book->initialize();
-        for (int i = 0; i < 2000; ++i) book->limit(makeOrder(0, 100, 10));  // warm-up
+        for (int i = 0; i < 2000; ++i)
+          book->limit(makeOrder(0, 100, 10));  // warm-up
         const int epochEnd = std::min(kDistNumBatches, done + batchesPerBook);
         for (; done < epochEnd; ++done) {
           const uint64_t t0 = rdtsc_now();
-          for (int k = 0; k < kDistBatch; ++k) book->limit(makeOrder(0, 100, 10));
+          for (int k = 0; k < kDistBatch; ++k)
+            book->limit(makeOrder(0, 100, 10));
           const uint64_t t1 = rdtsc_now();
-          perOrderNs[0].push_back(static_cast<double>(t1 - t0) * ns_per_tick / kDistBatch);
+          perOrderNs[0].push_back(static_cast<double>(t1 - t0) * ns_per_tick /
+                                  kDistBatch);
         }
       }
     }
@@ -773,13 +967,15 @@ int main(int argc, char** argv) {
         const int epochBatches = epochEnd - done;
         std::vector<t_orderid> ids;
         ids.reserve(static_cast<size_t>(epochBatches) * kDistBatch);
-        for (int i = 0; i < epochBatches * kDistBatch; ++i) ids.push_back(book->limit(makeOrder(0, 100, 10)));
+        for (int i = 0; i < epochBatches * kDistBatch; ++i)
+          ids.push_back(book->limit(makeOrder(0, 100, 10)));
         size_t idx = 0;
         for (; done < epochEnd; ++done) {
           const uint64_t t0 = rdtsc_now();
           for (int k = 0; k < kDistBatch; ++k) book->cancel(ids[idx++]);
           const uint64_t t1 = rdtsc_now();
-          perOrderNs[1].push_back(static_cast<double>(t1 - t0) * ns_per_tick / kDistBatch);
+          perOrderNs[1].push_back(static_cast<double>(t1 - t0) * ns_per_tick /
+                                  kDistBatch);
         }
       }
     }
@@ -801,7 +997,8 @@ int main(int argc, char** argv) {
         const int epochEnd = std::min(kDistNumBatchesHi, done + batchesPerBook);
         int epochPos = 0;
         for (; done < epochEnd; ++done, ++epochPos) {
-          for (int k = 0; k < kDistBatch; ++k) book->limit(makeOrder(1, 100, 10));
+          for (int k = 0; k < kDistBatch; ++k)
+            book->limit(makeOrder(1, 100, 10));
           if (done == 0 && getenv("RAW_BATCH_SEQ")) {
             // Diagnostic: per-call ticks within one batch, to see if the
             // fast/slow split is iid-random or patterned. Reintroduces
@@ -811,15 +1008,18 @@ int main(int argc, char** argv) {
               const uint64_t s0 = rdtsc_now();
               book->limit(makeOrder(0, 100, 10));
               const uint64_t s1 = rdtsc_now();
-              fprintf(stderr, "%llu ", static_cast<unsigned long long>(s1 - s0));
+              fprintf(
+                  stderr, "%llu ", static_cast<unsigned long long>(s1 - s0));
             }
             fprintf(stderr, "\n");
             continue;
           }
           const uint64_t t0 = rdtsc_now();
-          for (int k = 0; k < kDistBatch; ++k) book->limit(makeOrder(0, 100, 10));
+          for (int k = 0; k < kDistBatch; ++k)
+            book->limit(makeOrder(0, 100, 10));
           const uint64_t t1 = rdtsc_now();
-          const double val = static_cast<double>(t1 - t0) * ns_per_tick / kDistBatch;
+          const double val =
+              static_cast<double>(t1 - t0) * ns_per_tick / kDistBatch;
           perOrderNs[2].push_back(val);
           // Diagnostic: does batch cost correlate with position since the
           // last book rotation (epochPos==0 is the first timed batch after
@@ -831,14 +1031,18 @@ int main(int argc, char** argv) {
     }
 
     const char* titles[3] = {"Add, resting (no cross) - batched, ns/order",
-                              "Cancel - batched, ns/order",
-                              "Add, crossing (1 match) - batched, ns/order"};
+                             "Cancel - batched, ns/order",
+                             "Add, crossing (1 match) - batched, ns/order"};
     writeDistSvg(distSvgPath, titles, perOrderNs);
     printf(
-        "\nbatched means run lower than the single-call \"net of timer\" numbers above "
-        "(e.g. add-no-cross ~3ns here vs ~7ns single-call): the per-call lfence;rdtsc pair "
-        "serializes the pipeline every call, which is itself a measurement artifact, not "
-        "just a fixed additive overhead. The batched number is the more honest one.\n");
+        "\nbatched means run lower than the single-call \"net of timer\" "
+        "numbers above "
+        "(e.g. add-no-cross ~3ns here vs ~7ns single-call): the per-call "
+        "lfence;rdtsc pair "
+        "serializes the pipeline every call, which is itself a measurement "
+        "artifact, not "
+        "just a fixed additive overhead. The batched number is the more honest "
+        "one.\n");
   }
   return 0;
 }

@@ -71,7 +71,8 @@ void prepRecv(Session& s) {
 
 void prepSend(Session& s) {
   io_uring_sqe* sqe = io_uring_get_sqe(&gRing);
-  io_uring_prep_send(sqe, s.fd, s.sendBuf.data(), s.sendBuf.size(), MSG_NOSIGNAL);
+  io_uring_prep_send(
+      sqe, s.fd, s.sendBuf.data(), s.sendBuf.size(), MSG_NOSIGNAL);
   io_uring_sqe_set_data64(sqe, packUserData(Op::kSend, s.fd));
 }
 
@@ -98,9 +99,13 @@ void handleRecvCompletion(int fd, int res) {
   auto it = gSessions.find(fd);
   if (it == gSessions.end()) return;
   Session& s = *it->second;
-  if (res <= 0) { closeSession(fd); return; }
+  if (res <= 0) {
+    closeSession(fd);
+    return;
+  }
 
-  s.parseBuf.insert(s.parseBuf.end(), s.recvBuf.begin(), s.recvBuf.begin() + res);
+  s.parseBuf.insert(
+      s.parseBuf.end(), s.recvBuf.begin(), s.recvBuf.begin() + res);
 
   std::vector<uint8_t> acks;
   size_t pos = 0;
@@ -116,10 +121,13 @@ void handleRecvCompletion(int fd, int res) {
     }
     pos += 2 + len;
   }
-  if (pos > 0) s.parseBuf.erase(s.parseBuf.begin(), s.parseBuf.begin() + static_cast<long>(pos));
+  if (pos > 0)
+    s.parseBuf.erase(s.parseBuf.begin(),
+                     s.parseBuf.begin() + static_cast<long>(pos));
 
   if (!acks.empty()) {
-    s.sendBuf = std::move(acks);  // owns the memory until the send SQE completes
+    s.sendBuf =
+        std::move(acks);  // owns the memory until the send SQE completes
     prepSend(s);
   }
   prepRecv(s);  // rearm for the next read regardless
@@ -128,13 +136,17 @@ void handleRecvCompletion(int fd, int res) {
 void handleSendCompletion(int fd, int res) {
   auto it = gSessions.find(fd);
   if (it == gSessions.end()) return;
-  if (res < 0) { closeSession(fd); return; }
+  if (res < 0) {
+    closeSession(fd);
+    return;
+  }
   // Partial-write handling intentionally not built: acks here are a few
   // hundred bytes at most, TCP_NODELAY, no observed partial sends in
   // testing. A real caller would need to resubmit the remainder.
 }
 
 }  // namespace
+
 
 int main(int argc, char** argv) {
   const int port = argc > 1 ? atoi(argv[1]) : 9000;
@@ -182,9 +194,12 @@ int main(int argc, char** argv) {
       const Op op = unpackOp(ud);
       const int fd = unpackFd(ud);
       const int res = c->res;
-      if (op == Op::kAccept) handleAcceptCompletion(res);
-      else if (op == Op::kRecv) handleRecvCompletion(fd, res);
-      else if (op == Op::kSend) handleSendCompletion(fd, res);
+      if (op == Op::kAccept)
+        handleAcceptCompletion(res);
+      else if (op == Op::kRecv)
+        handleRecvCompletion(fd, res);
+      else if (op == Op::kSend)
+        handleSendCompletion(fd, res);
       ++processed;
     }
     io_uring_cq_advance(&gRing, processed);

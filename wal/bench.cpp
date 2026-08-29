@@ -14,9 +14,9 @@
 //
 // Separate binary, temp file in /tmp, never touches score.cpp/test.cpp.
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <chrono>
 #include <vector>
 
 #include "score_feed.h"
@@ -53,13 +53,18 @@ double runOne(int batchSize, bool sync) {
 
   for (int i = 0; i < kWarmupBatches; ++i) {
     fillBatch();
-    if (!w.commit(batch, sync)) { fprintf(stderr, "log full during warmup\n"); exit(1); }
+    if (!w.commit(batch, sync)) {
+      fprintf(stderr, "log full during warmup\n");
+      exit(1);
+    }
   }
 
   long long committed = 0;
   const auto t0 = std::chrono::steady_clock::now();
   auto elapsed = [&] { return std::chrono::steady_clock::now() - t0; };
-  while (std::chrono::duration_cast<std::chrono::milliseconds>(elapsed()).count() < kMeasureMs) {
+  while (
+      std::chrono::duration_cast<std::chrono::milliseconds>(elapsed()).count() <
+      kMeasureMs) {
     fillBatch();
     if (!w.commit(batch, sync)) break;  // log full: stop, report what fit
     committed += batchSize;
@@ -73,14 +78,22 @@ double runOne(int batchSize, bool sync) {
 
 }  // namespace
 
+
 int main() {
   printf("WAL commit cost, isolated (no network, no matching)\n");
   printf("group commit: 1 write()+fdatasync() per batch, not per order\n\n");
-  printf("%-12s %14s %14s %14s\n", "batch", "sync ns/order", "sync M/s", "sync/nosync x");
+  printf("%-12s %14s %14s %14s\n",
+         "batch",
+         "sync ns/order",
+         "sync M/s",
+         "sync/nosync x");
   for (int bs : kBatchSizes) {
     const double syncNs = runOne(bs, true);
     const double nosyncNs = runOne(bs, false);
-    printf("%-12d %14.1f %14.2f %14.1f\n", bs, syncNs, 1000.0 / syncNs,
+    printf("%-12d %14.1f %14.2f %14.1f\n",
+           bs,
+           syncNs,
+           1000.0 / syncNs,
            nosyncNs > 0 ? syncNs / nosyncNs : -1.0);
   }
   printf("\n%-12s %14s %14s\n", "batch", "nosync ns/order", "nosync M/s");

@@ -11,14 +11,16 @@
  * matching engine itself. score.cpp remains the submission number.
  */
 
-#include <cstdio>
+#include "bench.h"
+
 #include <sched.h>
 #include <unistd.h>
 
-#include "types.h"
+#include <cstdio>
+
 #include "engine.h"
 #include "score_feed.h"
-#include "bench.h"
+#include "types.h"
 
 void execution(t_execution exec) { (void)exec; }
 
@@ -68,13 +70,17 @@ int main() {
       params);
 
   const double orders = static_cast<double>(n);
-  printf("engine-only: %d orders/replay, %d samples\n", n, agg.iteration_count());
+  printf(
+      "engine-only: %d orders/replay, %d samples\n", n, agg.iteration_count());
   printf("  ns/order      %6.3f   (replay %1.0f ns, fastest %1.0f ns)\n",
-         agg.elapsed_ns() / orders, agg.elapsed_ns(), agg.fastest_elapsed_ns());
+         agg.elapsed_ns() / orders,
+         agg.elapsed_ns(),
+         agg.fastest_elapsed_ns());
   printf("  M orders/s    %6.2f\n", 1000.0 / (agg.elapsed_ns() / orders));
   if (agg.cycles() > 0) {
     printf("  cycles/order  %6.2f\n", agg.cycles() / orders);
-    printf("  instr/order   %6.2f   (IPC %1.3f)\n", agg.instructions() / orders,
+    printf("  instr/order   %6.2f   (IPC %1.3f)\n",
+           agg.instructions() / orders,
            agg.instructions() / agg.cycles());
     printf("  br-miss/order %6.3f   (%1.2f%% of %1.1f branches/order)\n",
            agg.branch_misses() / orders,

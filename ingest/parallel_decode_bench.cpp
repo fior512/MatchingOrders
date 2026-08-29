@@ -15,25 +15,26 @@
 
 #include <chrono>
 #include <cstdio>
+#include <taskflow/algorithm/for_each.hpp>
+#include <taskflow/taskflow.hpp>
 #include <thread>
 #include <vector>
 
-#include <taskflow/taskflow.hpp>
-#include <taskflow/algorithm/for_each.hpp>
-
-#include "types.h"
-#include "score_feed.h"
 #include "itch_wire.h"
+#include "score_feed.h"
+#include "types.h"
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
 double ns_per_order(Clock::duration d, int n, int reps) {
-  return std::chrono::duration<double, std::nano>(d).count() / (static_cast<double>(n) * reps);
+  return std::chrono::duration<double, std::nano>(d).count() /
+         (static_cast<double>(n) * reps);
 }
 
 }  // namespace
+
 
 int main() {
   const int n = sizeof(raw_feed) / sizeof(t_order);
@@ -66,10 +67,13 @@ int main() {
     const auto t0 = Clock::now();
     for (int r = 0; r < reps; ++r) {
       itch::Decoder dec = seed;
-      for (int i = 0; i < n; ++i) dec.decode(wire.data() + offsets[static_cast<size_t>(i)], out[static_cast<size_t>(i)]);
+      for (int i = 0; i < n; ++i)
+        dec.decode(wire.data() + offsets[static_cast<size_t>(i)],
+                   out[static_cast<size_t>(i)]);
     }
     const auto t1 = Clock::now();
-    printf("1 thread (baseline):  %.2f ns/order\n", ns_per_order(t1 - t0, n, reps));
+    printf("1 thread (baseline):  %.2f ns/order\n",
+           ns_per_order(t1 - t0, n, reps));
   }
 
   // Raw std::thread.
@@ -82,13 +86,17 @@ int main() {
         const auto [start, end] = chunk_bounds(threads, t);
         pool.emplace_back([&, start, end]() {
           itch::Decoder dec = seed;
-          for (int i = start; i < end; ++i) dec.decode(wire.data() + offsets[static_cast<size_t>(i)], out[static_cast<size_t>(i)]);
+          for (int i = start; i < end; ++i)
+            dec.decode(wire.data() + offsets[static_cast<size_t>(i)],
+                       out[static_cast<size_t>(i)]);
         });
       }
       for (auto& th : pool) th.join();
     }
     const auto t1 = Clock::now();
-    printf("raw std::thread (%2d): %.2f ns/order\n", threads, ns_per_order(t1 - t0, n, reps));
+    printf("raw std::thread (%2d): %.2f ns/order\n",
+           threads,
+           ns_per_order(t1 - t0, n, reps));
   }
 
   // OpenMP.
@@ -100,11 +108,15 @@ int main() {
       {
         itch::Decoder dec = seed;
 #pragma omp for
-        for (int i = 0; i < n; ++i) dec.decode(wire.data() + offsets[static_cast<size_t>(i)], out[static_cast<size_t>(i)]);
+        for (int i = 0; i < n; ++i)
+          dec.decode(wire.data() + offsets[static_cast<size_t>(i)],
+                     out[static_cast<size_t>(i)]);
       }
     }
     const auto t1 = Clock::now();
-    printf("OpenMP (%2d):          %.2f ns/order\n", threads, ns_per_order(t1 - t0, n, reps));
+    printf("OpenMP (%2d):          %.2f ns/order\n",
+           threads,
+           ns_per_order(t1 - t0, n, reps));
   }
 
   // Taskflow, for_each_index (algorithm library, own partitioner).
@@ -115,12 +127,15 @@ int main() {
       tf::Taskflow taskflow;
       taskflow.for_each_index(0, n, 1, [&](int i) {
         thread_local itch::Decoder dec = seed;
-        dec.decode(wire.data() + offsets[static_cast<size_t>(i)], out[static_cast<size_t>(i)]);
+        dec.decode(wire.data() + offsets[static_cast<size_t>(i)],
+                   out[static_cast<size_t>(i)]);
       });
       executor.run(taskflow).wait();
     }
     const auto t1 = Clock::now();
-    printf("Taskflow for_each_index (%2d): %.2f ns/order\n", threads, ns_per_order(t1 - t0, n, reps));
+    printf("Taskflow for_each_index (%2d): %.2f ns/order\n",
+           threads,
+           ns_per_order(t1 - t0, n, reps));
   }
 
   return 0;

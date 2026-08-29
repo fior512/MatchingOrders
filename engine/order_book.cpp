@@ -1,18 +1,20 @@
-#include "engine.h"
 #include "order_book.h"
-#include "constants.h"
 
 #include <cstring>
+
+#include "constants.h"
+#include "engine.h"
 
 namespace OB {
 
 namespace {
 
 /* Report trade execution */
-void executeTrade(const Field& symbol, const Field& buyTrader,
-                  const Field& sellTrader, t_price tradePrice,
+void executeTrade(const Field& symbol,
+                  const Field& buyTrader,
+                  const Field& sellTrader,
+                  t_price tradePrice,
                   t_size tradeSize) {
-
   t_execution exec;
 
   if (tradeSize == 0) { /* Skip orders that have been cancelled */
@@ -31,9 +33,8 @@ void executeTrade(const Field& symbol, const Field& buyTrader,
   exec.side = 1;
   exec.trader = sellTrader;
   execution(exec); /* Report the sell-side trade */
-
 }
-}
+}  // namespace
 
 OrderBook::OrderBook() {
   /* size_/trader_/next_ are only ever read for an id reachable from a
@@ -88,7 +89,7 @@ void OrderBook::appendOrder(SideLadder& ladder, t_price price, uint32_t id) {
   if (tail != 0) {
     next_[tail] = id; /* append after the current tail */
   } else {
-    lvl.head = id; /* first order at this price */
+    lvl.head = id;                             /* first order at this price */
     ladder.touched[ladder.nTouched++] = price; /* level to reset next run */
   }
   lvl.tail = id;
@@ -100,7 +101,7 @@ t_orderid OrderBook::limit(const t_order& order) {
   const Field& symbol = order.symbol;
   const Field& trader = order.trader;
 
-  if (order.side == 0) {/* Buy order: match against the ask ladder */
+  if (order.side == 0) { /* Buy order: match against the ask ladder */
     /* askMin_ is carried in a local across the level walk: the stores into
        the ladder and the arena below would otherwise force the compiler to
        reload the member on every iteration. */
@@ -120,7 +121,8 @@ t_orderid OrderBook::limit(const t_order& order) {
              for the affected session (t_execution carries no order id,
              see gateway_wire.h's ExecutionMsg comment) - a real gap, not
              hidden. */
-          if (s_selfTradeCheck != nullptr && s_selfTradeCheck(trader, trader_[id])) {
+          if (s_selfTradeCheck != nullptr &&
+              s_selfTradeCheck(trader, trader_[id])) {
             size_[id] = 0;
           }
           const uint32_t sz = size_[id];
@@ -161,7 +163,7 @@ t_orderid OrderBook::limit(const t_order& order) {
     if (bidMax_ < price) bidMax_ = price;
     return static_cast<t_orderid>(id);
 
-  } else {/* Sell order: match against the bid ladder */
+  } else { /* Sell order: match against the bid ladder */
     int p = bidMax_;
     if (price <= p) {
       Level* const levels = bid_.level;
@@ -171,7 +173,8 @@ t_orderid OrderBook::limit(const t_order& order) {
         uint32_t id = lvl.head;
         while (id != 0) {
           /* Self-trade prevention: see the buy-side branch's comment above. */
-          if (s_selfTradeCheck != nullptr && s_selfTradeCheck(trader, trader_[id])) {
+          if (s_selfTradeCheck != nullptr &&
+              s_selfTradeCheck(trader, trader_[id])) {
             size_[id] = 0;
           }
           const uint32_t sz = size_[id];

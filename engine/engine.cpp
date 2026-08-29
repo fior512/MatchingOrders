@@ -62,12 +62,15 @@
  *  efficient cache access.
  *****************************************************************************/
 
-#include <stdio.h>
-#include <strings.h>
-#include <stdlib.h>
-#include <vector>
-#include <iostream>
 #include "engine.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <strings.h>
+
+#include <iostream>
+#include <vector>
+
 #include "order_book.h"
 
 void init() { OB::OrderBook::get().initialize(); }

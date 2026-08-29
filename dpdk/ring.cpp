@@ -13,13 +13,6 @@
  * hugepage reservation, no root. Just run it: ./bench_dpdk_ring
  */
 
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <atomic>
-#include <chrono>
-#include <thread>
-
 #include <rte_debug.h>
 #include <rte_eal.h>
 #include <rte_ethdev.h>
@@ -27,8 +20,15 @@
 #include <rte_lcore.h>
 #include <rte_mbuf.h>
 
-#include "types.h"
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+
 #include "itch_wire.h"
+#include "types.h"
 
 namespace {
 
@@ -44,11 +44,12 @@ void setup_port(uint16_t port_id, rte_mempool* pool) {
   rte_eth_conf port_conf{};
   if (rte_eth_dev_configure(port_id, 1, 1, &port_conf) < 0)
     rte_exit(EXIT_FAILURE, "port %u configure failed\n", port_id);
-  if (rte_eth_rx_queue_setup(port_id, 0, kNumDesc, rte_eth_dev_socket_id(port_id),
-                              nullptr, pool) < 0)
+  if (rte_eth_rx_queue_setup(
+          port_id, 0, kNumDesc, rte_eth_dev_socket_id(port_id), nullptr, pool) <
+      0)
     rte_exit(EXIT_FAILURE, "port %u RX queue setup failed\n", port_id);
-  if (rte_eth_tx_queue_setup(port_id, 0, kNumDesc, rte_eth_dev_socket_id(port_id),
-                              nullptr) < 0)
+  if (rte_eth_tx_queue_setup(
+          port_id, 0, kNumDesc, rte_eth_dev_socket_id(port_id), nullptr) < 0)
     rte_exit(EXIT_FAILURE, "port %u TX queue setup failed\n", port_id);
   if (rte_eth_dev_start(port_id) < 0)
     rte_exit(EXIT_FAILURE, "port %u start failed\n", port_id);
@@ -169,17 +170,23 @@ int main() {
 
   uint16_t port_id = RTE_MAX_ETHPORTS;
   RTE_ETH_FOREACH_DEV(port_id) break;
-  if (port_id == RTE_MAX_ETHPORTS) rte_exit(EXIT_FAILURE, "net_ring0 port not found\n");
+  if (port_id == RTE_MAX_ETHPORTS)
+    rte_exit(EXIT_FAILURE, "net_ring0 port not found\n");
 
-  rte_mempool* pool = rte_pktmbuf_pool_create("bench_dpdk_ring_pool", 8192, 256, 0,
-                                               RTE_MBUF_DEFAULT_BUF_SIZE,
-                                               rte_eth_dev_socket_id(port_id));
+  rte_mempool* pool = rte_pktmbuf_pool_create("bench_dpdk_ring_pool",
+                                              8192,
+                                              256,
+                                              0,
+                                              RTE_MBUF_DEFAULT_BUF_SIZE,
+                                              rte_eth_dev_socket_id(port_id));
   if (!pool) rte_exit(EXIT_FAILURE, "mbuf pool create failed\n");
 
   setup_port(port_id, pool);
 
   printf("DPDK ring bench: net_ring0, no NIC, no network, in-process only\n");
-  printf("warmup %dms, measure %dms, %d msgs/frame\n\n", kWarmupMs, kMeasureMs,
+  printf("warmup %dms, measure %dms, %d msgs/frame\n\n",
+         kWarmupMs,
+         kMeasureMs,
          kMsgsPerFrame);
 
   Shared shared;
@@ -192,7 +199,8 @@ int main() {
   RTE_LCORE_FOREACH_WORKER(lcore_id) {
     if (n_lcores < 2) lcores[n_lcores++] = lcore_id;
   }
-  if (n_lcores < 2) rte_exit(EXIT_FAILURE, "need 2 worker lcores, got %u\n", n_lcores);
+  if (n_lcores < 2)
+    rte_exit(EXIT_FAILURE, "need 2 worker lcores, got %u\n", n_lcores);
 
   rte_eal_remote_launch(producer_fn, &shared, lcores[0]);
   rte_eal_remote_launch(consumer_fn, &shared, lcores[1]);
@@ -208,14 +216,17 @@ int main() {
   rte_eal_wait_lcore(lcores[0]);
   rte_eal_wait_lcore(lcores[1]);
 
-  const double elapsed_ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
+  const double elapsed_ns =
+      std::chrono::duration<double, std::nano>(t1 - t0).count();
   const Window& w = shared.w;
   if (w.orders == 0) {
     printf("orders decoded: 0\n");
   } else {
     const double ns_per_order = elapsed_ns / static_cast<double>(w.orders);
     printf("orders decoded: %lld over %.0fms\n", w.orders, elapsed_ns / 1e6);
-    printf("%.1f ns/order, %.2f M orders/s\n", ns_per_order, 1000.0 / ns_per_order);
+    printf("%.1f ns/order, %.2f M orders/s\n",
+           ns_per_order,
+           1000.0 / ns_per_order);
   }
 
   rte_eth_dev_stop(port_id);

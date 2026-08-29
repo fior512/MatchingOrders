@@ -21,26 +21,27 @@
  * unprivileged process can raise SO_RCVBUF to.
  */
 
-#include <algorithm>
 #include <arpa/inet.h>
-#include <cstdint>
-#include <atomic>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <thread>
 #include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
 #include <vector>
 
-#include "types.h"
-#include "score_feed.h"
 #include "itch_wire.h"
+#include "score_feed.h"
+#include "types.h"
 
 namespace {
 
@@ -55,7 +56,8 @@ void pin(std::thread& t, int cpu) {
   CPU_SET(cpu, &set);
   pthread_setaffinity_np(t.native_handle(), sizeof(set), &set);
 #else
-  (void)t; (void)cpu;
+  (void)t;
+  (void)cpu;
 #endif
 }
 
@@ -86,7 +88,10 @@ long long udp_rcvbuf_errors() {
       have_header = true;
     } else {
       while ((tok = strtok_r(nullptr, " \t\n", &saveptr)) != nullptr) {
-        if (col == rcvbuf_col) { result = atoll(tok); break; }
+        if (col == rcvbuf_col) {
+          result = atoll(tok);
+          break;
+        }
         ++col;
       }
     }
@@ -107,8 +112,9 @@ struct RunResult {
    delivery runs synchronously in the sender's send() syscall, so the two
    sides aren't separable with plain sockets. */
 RunResult run_one(const std::vector<uint8_t>& wire,
-                   const std::vector<size_t>& offsets, int n,
-                   int messages_per_packet) {
+                  const std::vector<size_t>& offsets,
+                  int n,
+                  int messages_per_packet) {
   int rx = socket(AF_INET, SOCK_DGRAM, 0);
   int tx = socket(AF_INET, SOCK_DGRAM, 0);
 
@@ -156,9 +162,10 @@ RunResult run_one(const std::vector<uint8_t>& wire,
     size_t i = 0;
     while (!stop.load(std::memory_order_relaxed)) {
       const size_t j = std::min(static_cast<size_t>(n),
-                                 i + static_cast<size_t>(messages_per_packet));
+                                i + static_cast<size_t>(messages_per_packet));
       const size_t start = offsets[i];
-      const size_t end = (j < static_cast<size_t>(n)) ? offsets[j] : wire.size();
+      const size_t end =
+          (j < static_cast<size_t>(n)) ? offsets[j] : wire.size();
       send(tx, wire.data() + start, end - start, 0);
       i = (j >= static_cast<size_t>(n)) ? 0 : j;
     }
@@ -208,7 +215,8 @@ RunResult run_one(const std::vector<uint8_t>& wire,
       std::chrono::duration<double, std::nano>(t1 - t0).count();
   const long long orders = orders_in_window.load();
   RunResult result;
-  result.ns_per_order = orders > 0 ? elapsed_ns / static_cast<double>(orders) : -1.0;
+  result.ns_per_order =
+      orders > 0 ? elapsed_ns / static_cast<double>(orders) : -1.0;
   result.drops = (drops_before >= 0 && drops_after >= 0)
                      ? (drops_after - drops_before)
                      : -1;
@@ -217,13 +225,18 @@ RunResult run_one(const std::vector<uint8_t>& wire,
 
 }  // namespace
 
+
 int main() {
   const int n = sizeof(raw_feed) / sizeof(t_order);
   std::vector<size_t> offsets;
   const std::vector<uint8_t> wire = itch::encode_feed(raw_feed, n, &offsets);
 
-  printf("ingest RX amortization (ITCH-modeled, loopback UDP send+recv+decode)\n");
-  printf("%-18s %12s %12s %12s\n", "msgs/packet", "ns/order", "M orders/s",
+  printf(
+      "ingest RX amortization (ITCH-modeled, loopback UDP send+recv+decode)\n");
+  printf("%-18s %12s %12s %12s\n",
+         "msgs/packet",
+         "ns/order",
+         "M orders/s",
          "drops(sum)");
   for (int step : {1, 8, 32, 128, 512}) {
     double best = -1.0;
@@ -236,8 +249,10 @@ int main() {
       if (res.ns_per_order <= 0) continue;
       if (best < 0 || res.ns_per_order < best) best = res.ns_per_order;
       sum += res.ns_per_order;
-      if (res.drops >= 0) drops_total += res.drops;
-      else drops_known = false;
+      if (res.drops >= 0)
+        drops_total += res.drops;
+      else
+        drops_known = false;
       ++ok;
     }
     if (ok == 0) {
@@ -246,10 +261,16 @@ int main() {
     }
     const double mean = sum / ok;
     char drops_str[32];
-    if (drops_known) snprintf(drops_str, sizeof(drops_str), "%lld", drops_total);
-    else snprintf(drops_str, sizeof(drops_str), "n/a");
-    printf("%-18d %12.1f %12.2f %12s   (best %.1f ns/order)\n", step, mean,
-           1000.0 / mean, drops_str, best);
+    if (drops_known)
+      snprintf(drops_str, sizeof(drops_str), "%lld", drops_total);
+    else
+      snprintf(drops_str, sizeof(drops_str), "n/a");
+    printf("%-18d %12.1f %12.2f %12s   (best %.1f ns/order)\n",
+           step,
+           mean,
+           1000.0 / mean,
+           drops_str,
+           best);
   }
   return 0;
 }

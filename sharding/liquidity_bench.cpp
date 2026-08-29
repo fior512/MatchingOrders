@@ -11,8 +11,8 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <random>
 #include <vector>
@@ -26,6 +26,7 @@
 void execution(t_execution) {
   if (OB::t_currentShard != nullptr) OB::t_currentShard->recordExecution();
 }
+
 
 namespace {
 
@@ -54,7 +55,8 @@ double imbalanceRatio(const std::vector<double>& shardLoad, double total) {
 }
 
 double hashImbalance(const std::vector<Field>& symbols,
-                      const std::vector<double>& weights, size_t numShards) {
+                     const std::vector<double>& weights,
+                     size_t numShards) {
   std::vector<double> load(numShards, 0.0);
   double total = 0.0;
   for (size_t i = 0; i < symbols.size(); ++i) {
@@ -67,8 +69,9 @@ double hashImbalance(const std::vector<Field>& symbols,
 double lptImbalance(const std::vector<double>& weights, size_t numShards) {
   std::vector<uint32_t> order(weights.size());
   for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<uint32_t>(i);
-  std::sort(order.begin(), order.end(),
-            [&](uint32_t a, uint32_t b) { return weights[a] > weights[b]; });
+  std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+    return weights[a] > weights[b];
+  });
   std::vector<double> load(numShards, 0.0);
   double total = 0.0;
   for (uint32_t i : order) {
@@ -82,11 +85,19 @@ double lptImbalance(const std::vector<double>& weights, size_t numShards) {
 
 }  // namespace
 
+
 int main() {
-  printf("=== A. Monte Carlo: load imbalance ratio (max shard / ideal average), "
-         "1.0 = perfect ===\n");
-  printf("%-8s %-8s %-10s %-14s %-14s %-14s %-14s\n", "shards", "symbols",
-         "trials", "hash avg", "hash worst", "LPT avg", "LPT worst");
+  printf(
+      "=== A. Monte Carlo: load imbalance ratio (max shard / ideal average), "
+      "1.0 = perfect ===\n");
+  printf("%-8s %-8s %-10s %-14s %-14s %-14s %-14s\n",
+         "shards",
+         "symbols",
+         "trials",
+         "hash avg",
+         "hash worst",
+         "LPT avg",
+         "LPT worst");
 
   std::mt19937 rng(42);
   const int trials = 2000;
@@ -106,19 +117,30 @@ int main() {
         for (int rank = 0; rank < numSymbols; ++rank) {
           const int symId = ids[static_cast<size_t>(rank)];
           symbols[static_cast<size_t>(symId)] = makeSymbol(rng() % 1000000);
-          weights[static_cast<size_t>(symId)] = 1.0 / static_cast<double>(rank + 1);
+          weights[static_cast<size_t>(symId)] =
+              1.0 / static_cast<double>(rank + 1);
         }
-        const double h = hashImbalance(symbols, weights, static_cast<size_t>(numShards));
+        const double h =
+            hashImbalance(symbols, weights, static_cast<size_t>(numShards));
         const double l = lptImbalance(weights, static_cast<size_t>(numShards));
-        hashSum += h; hashWorst = std::max(hashWorst, h);
-        lptSum += l; lptWorst = std::max(lptWorst, l);
+        hashSum += h;
+        hashWorst = std::max(hashWorst, h);
+        lptSum += l;
+        lptWorst = std::max(lptWorst, l);
       }
-      printf("%-8d %-8d %-10d %-14.2f %-14.2f %-14.2f %-14.2f\n", numShards,
-             numSymbols, trials, hashSum / trials, hashWorst, lptSum / trials, lptWorst);
+      printf("%-8d %-8d %-10d %-14.2f %-14.2f %-14.2f %-14.2f\n",
+             numShards,
+             numSymbols,
+             trials,
+             hashSum / trials,
+             hashWorst,
+             lptSum / trials,
+             lptWorst);
     }
   }
 
-  printf("\n=== B. 1 concrete live run: real submit()/drain(), skewed feed ===\n");
+  printf(
+      "\n=== B. 1 concrete live run: real submit()/drain(), skewed feed ===\n");
   const int numShards = 6;
   const int numHot = 4;    // heavy symbols
   const int numCold = 16;  // near-idle symbols
@@ -150,7 +172,8 @@ int main() {
       ids = exch.registerSymbolsWeighted(symbols, weights);
     } else {
       ids.resize(symbols.size());
-      for (size_t i = 0; i < symbols.size(); ++i) ids[i] = exch.registerSymbol(symbols[i]);
+      for (size_t i = 0; i < symbols.size(); ++i)
+        ids[i] = exch.registerSymbol(symbols[i]);
     }
 
     t_order order{};
@@ -191,9 +214,12 @@ int main() {
   };
   const double hashSecs = minOf(false);
   const double lptSecs = minOf(true);
-  printf("hash placement: %.4fs (best of 5)\nLPT placement:  %.4fs (best of 5)\n",
-         hashSecs, lptSecs);
-  printf("%.1fx %s with weighted placement\n", hashSecs / lptSecs,
+  printf(
+      "hash placement: %.4fs (best of 5)\nLPT placement:  %.4fs (best of 5)\n",
+      hashSecs,
+      lptSecs);
+  printf("%.1fx %s with weighted placement\n",
+         hashSecs / lptSecs,
          hashSecs > lptSecs ? "faster" : "slower");
   return 0;
 }

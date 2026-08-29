@@ -16,10 +16,10 @@
 // Field / 2-decimal-digit uint16 t_price - counting exactly how much of
 // that narrowing is lossy instead of leaving it as a qualitative note.
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <chrono>
 #include <vector>
 
 #include "itch_real.h"
@@ -30,7 +30,8 @@ namespace {
 std::vector<uint8_t> read_file(const char* path) {
   FILE* f = fopen(path, "rb");
   if (f == nullptr) {
-    fprintf(stderr, "can't open %s - see header comment to regenerate it\n", path);
+    fprintf(
+        stderr, "can't open %s - see header comment to regenerate it\n", path);
     exit(1);
   }
   fseek(f, 0, SEEK_END);
@@ -57,6 +58,7 @@ int real_symbol_len(const char stock[8]) {
 
 }  // namespace
 
+
 int main(int argc, char** argv) {
   const char* path = argc > 1 ? argv[1] : "testdata/itch_sample.bin";
   const std::vector<uint8_t> data = read_file(path);
@@ -78,7 +80,8 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   while (pos + 2 <= n) {
     const uint16_t len = itch_real::get_u16(base + pos);
-    if (pos + 2 + len > n) break;  // final frame truncated by the range-request cutoff
+    if (pos + 2 + len > n)
+      break;  // final frame truncated by the range-request cutoff
     const uint8_t* body = base + pos + 2;
     const char type = static_cast<char>(body[0]);
     const int expect = itch_real::expected_len(type);
@@ -87,7 +90,8 @@ int main(int argc, char** argv) {
       break;
     }
     switch (type) {
-      case 'A': case 'F': {
+      case 'A':
+      case 'F': {
         const itch_real::AddOrder m = itch_real::decode_add(body);
         sink += m.order_ref ^ m.price_x10000;
         break;
@@ -98,7 +102,8 @@ int main(int argc, char** argv) {
         break;
       }
       case 'C': {
-        const itch_real::OrderExecutedWithPrice m = itch_real::decode_executed_price(body);
+        const itch_real::OrderExecutedWithPrice m =
+            itch_real::decode_executed_price(body);
         sink += m.order_ref ^ m.price_x10000;
         break;
       }
@@ -140,16 +145,24 @@ int main(int argc, char** argv) {
   const auto t1 = std::chrono::steady_clock::now();
   asm volatile("" : : "g"(sink) : "memory");
 
-  const double elapsed_ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
-  printf("=== decode-only throughput, %lld messages, 14 real ITCH 5.0 types ===\n", total_frames);
-  printf("%.2f ns/msg, %.2f M msg/s\n", elapsed_ns / total_frames,
+  const double elapsed_ns =
+      std::chrono::duration<double, std::nano>(t1 - t0).count();
+  printf(
+      "=== decode-only throughput, %lld messages, 14 real ITCH 5.0 types ===\n",
+      total_frames);
+  printf("%.2f ns/msg, %.2f M msg/s\n",
+         elapsed_ns / total_frames,
          total_frames / (elapsed_ns / 1e3));
-  printf("(CppTrader's own claim, real 283M-msg file, for comparison: 24 ns/msg, 41 M msg/s)\n\n");
+  printf(
+      "(CppTrader's own claim, real 283M-msg file, for comparison: 24 ns/msg, "
+      "41 M msg/s)\n\n");
 
   if (desync_at != static_cast<size_t>(-1)) {
-    printf("stopped at byte %zu: unrecognized type or length mismatch (expected past the "
-           "range-request cutoff)\n\n",
-           desync_at);
+    printf(
+        "stopped at byte %zu: unrecognized type or length mismatch (expected "
+        "past the "
+        "range-request cutoff)\n\n",
+        desync_at);
   }
 
   printf("=== message type breakdown ===\n");
@@ -162,9 +175,12 @@ int main(int argc, char** argv) {
   // Real: 8-byte stock, u32 price with 4 implied decimals (max ~429496.7295).
   // Engine: 4-char Field, uint16 t_price with 2 implied decimals (max 655.35).
   long long add_total = 0;
-  long long symbol_truncates = 0;   // real symbol >4 chars, engine's Field can't hold it
-  long long price_overflows = 0;    // real price, at 2 decimals, exceeds t_price's uint16 range
-  long long price_loses_precision = 0;  // real price has non-zero 3rd/4th decimal digit
+  long long symbol_truncates =
+      0;  // real symbol >4 chars, engine's Field can't hold it
+  long long price_overflows =
+      0;  // real price, at 2 decimals, exceeds t_price's uint16 range
+  long long price_loses_precision =
+      0;  // real price has non-zero 3rd/4th decimal digit
 
   pos = 0;
   while (pos + 2 <= n) {
@@ -177,22 +193,35 @@ int main(int argc, char** argv) {
     if (type == 'A' || type == 'F') {
       const itch_real::AddOrder m = itch_real::decode_add(body);
       ++add_total;
-      if (real_symbol_len(m.stock) > static_cast<int>(OB::kFieldLength)) ++symbol_truncates;
-      const uint32_t price_x100 = m.price_x10000 / 100;  // 4 decimals -> 2 decimals
+      if (real_symbol_len(m.stock) > static_cast<int>(OB::kFieldLength))
+        ++symbol_truncates;
+      const uint32_t price_x100 =
+          m.price_x10000 / 100;  // 4 decimals -> 2 decimals
       if (price_x100 > OB::kMaxPrice) ++price_overflows;
       if (m.price_x10000 % 100 != 0) ++price_loses_precision;
     }
     pos += 2 + len;
   }
 
-  printf("\n=== narrowing check: real ITCH Add Order -> this engine's t_order ===\n");
+  printf(
+      "\n=== narrowing check: real ITCH Add Order -> this engine's t_order "
+      "===\n");
   printf("Add Order messages (A+F): %lld\n", add_total);
-  printf("%-28s %12lld  %6.2f%%\n", "symbol >4 chars (truncates)", symbol_truncates,
-         100.0 * static_cast<double>(symbol_truncates) / static_cast<double>(add_total));
-  printf("%-28s %12lld  %6.2f%%\n", "price > 655.35 (overflows)", price_overflows,
-         100.0 * static_cast<double>(price_overflows) / static_cast<double>(add_total));
-  printf("%-28s %12lld  %6.2f%%\n", "price sub-cent (loses digits)", price_loses_precision,
-         100.0 * static_cast<double>(price_loses_precision) / static_cast<double>(add_total));
+  printf("%-28s %12lld  %6.2f%%\n",
+         "symbol >4 chars (truncates)",
+         symbol_truncates,
+         100.0 * static_cast<double>(symbol_truncates) /
+             static_cast<double>(add_total));
+  printf("%-28s %12lld  %6.2f%%\n",
+         "price > 655.35 (overflows)",
+         price_overflows,
+         100.0 * static_cast<double>(price_overflows) /
+             static_cast<double>(add_total));
+  printf("%-28s %12lld  %6.2f%%\n",
+         "price sub-cent (loses digits)",
+         price_loses_precision,
+         100.0 * static_cast<double>(price_loses_precision) /
+             static_cast<double>(add_total));
 
   return 0;
 }

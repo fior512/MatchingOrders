@@ -56,14 +56,7 @@
 //     for the affected session (t_execution carries no order id, same gap
 //     as the position-limit approximation above) - stated, not hidden.
 
-#include <cstdint>
-
 #include <arpa/inet.h>
-#include <cerrno>
-#include <csignal>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -72,6 +65,12 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
+#include <csignal>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -93,10 +92,11 @@ constexpr size_t kWalPreallocateBytes = 256ull * 1024 * 1024;
 
 // Risk-check constants. Fixed here, not configurable: proving the checks
 // exist and are measurable, not building a real risk-config system.
-constexpr int kPriceCollarPct = 10;         // reject a limit >10% from last trade
-constexpr uint32_t kMaxOrderSize = 100000;  // shares/units per order
-constexpr uint64_t kMaxNotional = 10000000; // price(2dp) * size, per order
-constexpr int64_t kPositionLimit = 500000;  // gross resting exposure, per session per symbol
+constexpr int kPriceCollarPct = 10;  // reject a limit >10% from last trade
+constexpr uint32_t kMaxOrderSize = 100000;   // shares/units per order
+constexpr uint64_t kMaxNotional = 10000000;  // price(2dp) * size, per order
+constexpr int64_t kPositionLimit =
+    500000;  // gross resting exposure, per session per symbol
 
 std::atomic<bool> gStop{false};
 void onSignal(int) { gStop.store(true, std::memory_order_relaxed); }
@@ -137,7 +137,7 @@ int findSymbol(const char sym[4]) {
 struct OpenOrder {
   uint32_t symbolId;
   uint64_t exchangeOrderId;
-  uint8_t side;   // needed to reverse restingExposure correctly on cancel
+  uint8_t side;  // needed to reverse restingExposure correctly on cancel
   uint32_t size;
 };
 
@@ -196,8 +196,10 @@ void epollMod(int fd, uint32_t events) {
 void queueAndFlush(Session& s, const uint8_t* frame, size_t len) {
   s.sendBuf.insert(s.sendBuf.end(), frame, frame + len);
   while (s.sendPos < s.sendBuf.size()) {
-    const ssize_t sent = send(s.fd, s.sendBuf.data() + s.sendPos,
-                               s.sendBuf.size() - s.sendPos, MSG_NOSIGNAL);
+    const ssize_t sent = send(s.fd,
+                              s.sendBuf.data() + s.sendPos,
+                              s.sendBuf.size() - s.sendPos,
+                              MSG_NOSIGNAL);
     if (sent > 0) {
       s.sendPos += static_cast<size_t>(sent);
       continue;
@@ -208,7 +210,10 @@ void queueAndFlush(Session& s, const uint8_t* frame, size_t len) {
   if (s.sendPos == s.sendBuf.size()) {
     s.sendBuf.clear();
     s.sendPos = 0;
-    if (s.wantWrite) { s.wantWrite = false; epollMod(s.fd, EPOLLIN); }
+    if (s.wantWrite) {
+      s.wantWrite = false;
+      epollMod(s.fd, EPOLLIN);
+    }
   } else if (!s.wantWrite) {
     s.wantWrite = true;
     epollMod(s.fd, EPOLLIN | EPOLLOUT);
@@ -238,10 +243,12 @@ void commitPending(OB::ShardedExchange& exch) {
       if (it == gSessions.end()) continue;
       uint8_t out[16];
       if (op.entry.type == wal::EntryType::kAdd) {
-        gw::encode_reject(out, {op.clientOrderId, gw::RejectReason::kArenaFull});
+        gw::encode_reject(out,
+                          {op.clientOrderId, gw::RejectReason::kArenaFull});
         queueAndFlush(it->second, out, gw::kRejectLen + 2);
       } else {
-        gw::encode_cancel_reject(out, {op.entry.orderid, gw::RejectReason::kArenaFull});
+        gw::encode_cancel_reject(
+            out, {op.entry.orderid, gw::RejectReason::kArenaFull});
         queueAndFlush(it->second, out, gw::kCancelRejectLen + 2);
       }
     }
@@ -252,13 +259,16 @@ void commitPending(OB::ShardedExchange& exch) {
   for (const PendingOp& op : gPending) {
     uint8_t out[16];
     if (op.entry.type == wal::EntryType::kAdd) {
-      const t_orderid exchangeOrderId = exch.submit(op.entry.symbolId, op.entry.order);
+      const t_orderid exchangeOrderId =
+          exch.submit(op.entry.symbolId, op.entry.order);
       gOrderOwner[exchangeOrderId] = op.fd;
       if (op.fd >= 0) {
         auto it = gSessions.find(op.fd);
         if (it != gSessions.end()) {
-          it->second.openOrders.push_back(OpenOrder{op.entry.symbolId, exchangeOrderId,
-                                                      op.entry.order.side, op.entry.order.size});
+          it->second.openOrders.push_back(OpenOrder{op.entry.symbolId,
+                                                    exchangeOrderId,
+                                                    op.entry.order.side,
+                                                    op.entry.order.size});
           gw::encode_ack(out, {op.clientOrderId, exchangeOrderId});
           queueAndFlush(it->second, out, gw::kAckLen + 2);
         }
@@ -303,11 +313,13 @@ void closeSession(OB::ShardedExchange& exch, int fd) {
   epoll_ctl(gEpollFd, EPOLL_CTL_DEL, fd, nullptr);
   close(fd);
   gSessions.erase(it);
-  commitPending(exch);  // out-of-cycle commit: don't leave a disconnect's cancels pending
+  commitPending(
+      exch);  // out-of-cycle commit: don't leave a disconnect's cancels pending
 }
 
-void handleNewOrder(Session& s, const uint8_t* body,
-                     const uint32_t symbolIds[kNumSymbols]) {
+void handleNewOrder(Session& s,
+                    const uint8_t* body,
+                    const uint32_t symbolIds[kNumSymbols]) {
   const gw::NewOrderMsg m = gw::decode_new_order(body);
   uint8_t out[16];
   const int symIdx = findSymbol(m.symbol);
@@ -326,7 +338,8 @@ void handleNewOrder(Session& s, const uint8_t* body,
     queueAndFlush(s, out, gw::kRejectLen + 2);
     return;
   }
-  if (static_cast<uint64_t>(m.price) * static_cast<uint64_t>(m.size) > kMaxNotional) {
+  if (static_cast<uint64_t>(m.price) * static_cast<uint64_t>(m.size) >
+      kMaxNotional) {
     gw::encode_reject(out, {m.clientOrderId, gw::RejectReason::kMaxNotional});
     queueAndFlush(s, out, gw::kRejectLen + 2);
     return;
@@ -336,8 +349,10 @@ void handleNewOrder(Session& s, const uint8_t* body,
     // |price - lastPrice| / lastPrice > kPriceCollarPct%, done in integer
     // math to avoid a float in the accept path: price*100 vs
     // lastPrice*(100 ± collar).
-    const int64_t diff = static_cast<int64_t>(m.price) - static_cast<int64_t>(lastPrice);
-    const int64_t limit = static_cast<int64_t>(lastPrice) * kPriceCollarPct / 100;
+    const int64_t diff =
+        static_cast<int64_t>(m.price) - static_cast<int64_t>(lastPrice);
+    const int64_t limit =
+        static_cast<int64_t>(lastPrice) * kPriceCollarPct / 100;
     if (diff > limit || -diff > limit) {
       gw::encode_reject(out, {m.clientOrderId, gw::RejectReason::kPriceCollar});
       queueAndFlush(s, out, gw::kRejectLen + 2);
@@ -345,10 +360,12 @@ void handleNewOrder(Session& s, const uint8_t* body,
     }
   }
   {
-    const int64_t delta = m.side == 0 ? static_cast<int64_t>(m.size) : -static_cast<int64_t>(m.size);
+    const int64_t delta = m.side == 0 ? static_cast<int64_t>(m.size)
+                                      : -static_cast<int64_t>(m.size);
     const int64_t newExposure = s.restingExposure[symIdx] + delta;
     if (newExposure > kPositionLimit || newExposure < -kPositionLimit) {
-      gw::encode_reject(out, {m.clientOrderId, gw::RejectReason::kPositionLimit});
+      gw::encode_reject(out,
+                        {m.clientOrderId, gw::RejectReason::kPositionLimit});
       queueAndFlush(s, out, gw::kRejectLen + 2);
       return;
     }
@@ -372,8 +389,8 @@ void handleNewOrder(Session& s, const uint8_t* body,
   // just above: 2 Adds for the same session+symbol staged in 1 batch must
   // each see the other's exposure, or both could pass a check performed
   // once and together exceed the position limit.
-  s.restingExposure[symIdx] +=
-      m.side == 0 ? static_cast<int64_t>(m.size) : -static_cast<int64_t>(m.size);
+  s.restingExposure[symIdx] += m.side == 0 ? static_cast<int64_t>(m.size)
+                                           : -static_cast<int64_t>(m.size);
 
   wal::Entry entry;
   entry.type = wal::EntryType::kAdd;
@@ -395,7 +412,8 @@ void handleCancel(Session& s, const uint8_t* body) {
   uint8_t out[16];
   auto ownerIt = gOrderOwner.find(exchangeOrderId);
   if (ownerIt == gOrderOwner.end()) {
-    gw::encode_cancel_reject(out, {exchangeOrderId, gw::RejectReason::kUnknownOrder});
+    gw::encode_cancel_reject(
+        out, {exchangeOrderId, gw::RejectReason::kUnknownOrder});
     queueAndFlush(s, out, gw::kCancelRejectLen + 2);
     return;
   }
@@ -403,7 +421,8 @@ void handleCancel(Session& s, const uint8_t* body) {
     // Engine's cancel(t_orderid) takes a bare id, no ownership concept -
     // any caller could cancel any order. The gateway is the boundary that
     // enforces a session can only cancel what it opened.
-    gw::encode_cancel_reject(out, {exchangeOrderId, gw::RejectReason::kNotOwner});
+    gw::encode_cancel_reject(out,
+                             {exchangeOrderId, gw::RejectReason::kNotOwner});
     queueAndFlush(s, out, gw::kCancelRejectLen + 2);
     return;
   }
@@ -417,8 +436,9 @@ void handleCancel(Session& s, const uint8_t* body) {
       // resting size is smaller than `size` - reversing the full original
       // amount stays conservative (frees less headroom than truly
       // available), never the unsafe direction.
-      s.restingExposure[symbolId] -=
-          it->side == 0 ? static_cast<int64_t>(it->size) : -static_cast<int64_t>(it->size);
+      s.restingExposure[symbolId] -= it->side == 0
+                                         ? static_cast<int64_t>(it->size)
+                                         : -static_cast<int64_t>(it->size);
       s.openOrders.erase(it);
       break;
     }
@@ -430,7 +450,9 @@ void handleCancel(Session& s, const uint8_t* body) {
   gPending.push_back(PendingOp{entry, s.fd, 0});
 }
 
-void handleReadable(OB::ShardedExchange& exch, int fd, const uint32_t symbolIds[kNumSymbols]) {
+void handleReadable(OB::ShardedExchange& exch,
+                    int fd,
+                    const uint32_t symbolIds[kNumSymbols]) {
   auto it = gSessions.find(fd);
   if (it == gSessions.end()) return;
   Session& s = it->second;
@@ -440,10 +462,14 @@ void handleReadable(OB::ShardedExchange& exch, int fd, const uint32_t symbolIds[
     const ssize_t got = recv(fd, buf, sizeof(buf), 0);
     if (got > 0) {
       s.recvBuf.insert(s.recvBuf.end(), buf, buf + got);
-      if (got < static_cast<ssize_t>(sizeof(buf))) break;  // drained the socket for now
+      if (got < static_cast<ssize_t>(sizeof(buf)))
+        break;  // drained the socket for now
       continue;
     }
-    if (got == 0) { closeSession(exch, fd); return; }  // peer closed
+    if (got == 0) {
+      closeSession(exch, fd);
+      return;
+    }  // peer closed
     if (errno == EAGAIN || errno == EWOULDBLOCK) break;
     closeSession(exch, fd);
     return;
@@ -451,15 +477,19 @@ void handleReadable(OB::ShardedExchange& exch, int fd, const uint32_t symbolIds[
 
   while (s.recvBuf.size() - s.recvPos >= 2) {
     const uint16_t len = gw::get_u16(s.recvBuf.data() + s.recvPos);
-    if (s.recvBuf.size() - s.recvPos < 2u + len) break;  // frame not fully arrived yet
+    if (s.recvBuf.size() - s.recvPos < 2u + len)
+      break;  // frame not fully arrived yet
     const uint8_t* body = s.recvBuf.data() + s.recvPos + 2;
     const uint8_t type = body[0];
-    if (type == gw::kNewOrder) handleNewOrder(s, body, symbolIds);
-    else if (type == gw::kCancelOrder) handleCancel(s, body);
+    if (type == gw::kNewOrder)
+      handleNewOrder(s, body, symbolIds);
+    else if (type == gw::kCancelOrder)
+      handleCancel(s, body);
     s.recvPos += 2 + len;
   }
   if (s.recvPos > 0) {
-    s.recvBuf.erase(s.recvBuf.begin(), s.recvBuf.begin() + static_cast<long>(s.recvPos));
+    s.recvBuf.erase(s.recvBuf.begin(),
+                    s.recvBuf.begin() + static_cast<long>(s.recvPos));
     s.recvPos = 0;
   }
   // No exch.drain() here anymore: staged ops from this read only actually
@@ -498,7 +528,8 @@ void drainExecutions() {
 // curOrderID_, FIFO per level, no clock/RNG), so replaying the same
 // commands rebuilds the identical book with no client connections
 // involved at all.
-bool replayWal(OB::ShardedExchange& exch, const uint32_t symbolIds[kNumSymbols]) {
+bool replayWal(OB::ShardedExchange& exch,
+               const uint32_t symbolIds[kNumSymbols]) {
   if (!gWal.hasExisting()) return true;
   long long replayed = 0;
   const bool ok = gWal.replay([&](const wal::Entry& entry) {
@@ -508,11 +539,14 @@ bool replayWal(OB::ShardedExchange& exch, const uint32_t symbolIds[kNumSymbols])
     const int symIdx = static_cast<int>(entry.symbolId);
     if (symIdx < 0 || symIdx >= kNumSymbols) return false;
     if (entry.type == wal::EntryType::kAdd) {
-      if (gOrdersSubmitted[symIdx] >= static_cast<uint32_t>(OB::kMaxNumOrders)) {
+      if (gOrdersSubmitted[symIdx] >=
+          static_cast<uint32_t>(OB::kMaxNumOrders)) {
         // Same cap live traffic gets - a log longer than the arena allows
         // for a symbol can't be replayed past that point. No snapshot/
         // compaction exists yet (wal.h's known limitation) to avoid this.
-        fprintf(stderr, "replay: symbol %d would exceed kMaxNumOrders, stopping\n", symIdx);
+        fprintf(stderr,
+                "replay: symbol %d would exceed kMaxNumOrders, stopping\n",
+                symIdx);
         return false;
       }
       ++gOrdersSubmitted[symIdx];
@@ -525,12 +559,15 @@ bool replayWal(OB::ShardedExchange& exch, const uint32_t symbolIds[kNumSymbols])
     ++replayed;
     return true;
   });
-  fprintf(stderr, "replay: %lld command(s) from prior run%s\n", replayed,
+  fprintf(stderr,
+          "replay: %lld command(s) from prior run%s\n",
+          replayed,
           ok ? "" : " (stopped early, see above)");
   return ok;
 }
 
 }  // namespace
+
 
 // Free function order_book.cpp calls directly (engine.h's declaration,
 // same pattern as bench_sharded.cpp/bench_pipeline.cpp). Only ever pushes
@@ -545,6 +582,7 @@ void execution(t_execution exec) {
   rep.size = exec.size;
   while (!gOutbound.push(rep)) cputopo::spin_pause();
 }
+
 
 int main(int argc, char** argv) {
   const int port = argc > 1 ? atoi(argv[1]) : 9000;
@@ -607,8 +645,12 @@ int main(int argc, char** argv) {
   listenEv.data.fd = listenFd;
   epoll_ctl(gEpollFd, EPOLL_CTL_ADD, listenFd, &listenEv);
 
-  printf("gateway listening on port %d, symbols: AAPL MSFT GOOG AMZN, wal=%s sync=%d\n", port,
-         walPath, gWalSync ? 1 : 0);
+  printf(
+      "gateway listening on port %d, symbols: AAPL MSFT GOOG AMZN, wal=%s "
+      "sync=%d\n",
+      port,
+      walPath,
+      gWalSync ? 1 : 0);
   fflush(stdout);
 
   epoll_event events[kMaxEvents];
@@ -632,7 +674,10 @@ int main(int argc, char** argv) {
         }
         continue;
       }
-      if (events[i].events & (EPOLLHUP | EPOLLERR)) { closeSession(exch, fd); continue; }
+      if (events[i].events & (EPOLLHUP | EPOLLERR)) {
+        closeSession(exch, fd);
+        continue;
+      }
       if (events[i].events & EPOLLIN) handleReadable(exch, fd, symbolIds);
       if (events[i].events & EPOLLOUT) {
         auto it = gSessions.find(fd);

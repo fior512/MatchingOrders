@@ -115,7 +115,8 @@ class Shard {
     flush(0);
     for (uint32_t i = 1; i <= lanes_.size(); ++i) flush(i);
     uint64_t target = default_.pushed.load(std::memory_order_acquire);
-    for (const auto& l : lanes_) target += l->pushed.load(std::memory_order_acquire);
+    for (const auto& l : lanes_)
+      target += l->pushed.load(std::memory_order_acquire);
     while (processed_.load(std::memory_order_acquire) != target) {
       cputopo::spin_pause();
     }
@@ -125,7 +126,9 @@ class Shard {
   // Not atomic on purpose.
   uint64_t executionCount() const { return executionCount_; }
   void recordExecution() { ++executionCount_; }
-  void resetExecutionCount() { executionCount_ = 0; }  // caller: shard must be idle
+  void resetExecutionCount() {
+    executionCount_ = 0;
+  }  // caller: shard must be idle
 
   void start() {
     running_.store(true, std::memory_order_relaxed);
@@ -171,8 +174,8 @@ class Shard {
   bool drainLane(Lane& lane, Command* buf) {
     const uint64_t avail = lane.queue.size();
     if (avail == 0) return false;
-    const uint32_t take = static_cast<uint32_t>(
-        avail < kBatchSize ? avail : kBatchSize);
+    const uint32_t take =
+        static_cast<uint32_t>(avail < kBatchSize ? avail : kBatchSize);
     lane.queue.consume(buf, take);
     for (uint32_t i = 0; i < take; ++i) {
       // bookId always < books_.size(): assigned by addBook() before
@@ -210,7 +213,8 @@ class Shard {
       bool any = drainLane(default_, buf);
       for (const auto& l : lanes_) any = drainLane(*l, buf) || any;
       if (any) continue;  // keep draining before checking running_
-      if (stopping) break;  // already re-drained once after the acquire, empty for real
+      if (stopping)
+        break;  // already re-drained once after the acquire, empty for real
       if (!running_.load(std::memory_order_acquire)) {
         stopping = true;
         continue;
@@ -221,11 +225,13 @@ class Shard {
 
   int cpu_;
   std::vector<std::unique_ptr<OrderBook>> books_;
-  Lane default_;                         // lane 0, inline: the common case
-  std::vector<std::unique_ptr<Lane>> lanes_;  // lanes 1..N, rare: multi-producer test
+  Lane default_;  // lane 0, inline: the common case
+  std::vector<std::unique_ptr<Lane>>
+      lanes_;  // lanes 1..N, rare: multi-producer test
   std::atomic<bool> running_{false};
-  std::atomic<uint64_t> processed_{0};  // consumer side, single writer, all lanes
-  uint64_t executionCount_ = 0;         // consumer side, single writer
+  std::atomic<uint64_t> processed_{
+      0};                        // consumer side, single writer, all lanes
+  uint64_t executionCount_ = 0;  // consumer side, single writer
   std::thread worker_;
 };
 
@@ -280,8 +286,9 @@ class ShardedExchange {
   // laneId: which of shardId's lanes this symbol's producer uses (0 =
   // default). Caller must have already called addLaneToShard() that many
   // times if laneId > 0.
-  uint32_t registerSymbolOnShard(const Field& symbol, uint32_t shardId,
-                                  uint32_t laneId = 0) {
+  uint32_t registerSymbolOnShard(const Field& symbol,
+                                 uint32_t shardId,
+                                 uint32_t laneId = 0) {
     (void)symbol;
     Shard* shard = shards_[shardId].get();
     const uint32_t bookId = shard->addBook();
@@ -301,20 +308,23 @@ class ShardedExchange {
   // case <= 4/3 * optimal, 1 O(n log n) pass - this doesn't need a
   // solver, just don't let 2 heavy symbols collide. Returns symbolIds in
   // the same order as `symbols`. Not safe once start() has run.
-  std::vector<uint32_t> registerSymbolsWeighted(const std::vector<Field>& symbols,
-                                                 const std::vector<double>& weights) {
+  std::vector<uint32_t> registerSymbolsWeighted(
+      const std::vector<Field>& symbols, const std::vector<double>& weights) {
     const size_t n = symbols.size();
     std::vector<uint32_t> byWeightDesc(n);
     for (size_t i = 0; i < n; ++i) byWeightDesc[i] = static_cast<uint32_t>(i);
-    std::sort(byWeightDesc.begin(), byWeightDesc.end(),
+    std::sort(byWeightDesc.begin(),
+              byWeightDesc.end(),
               [&](uint32_t a, uint32_t b) { return weights[a] > weights[b]; });
 
     std::vector<double> shardLoad(shards_.size(), 0.0);
     std::vector<uint32_t> symbolIds(n);
     for (uint32_t i : byWeightDesc) {
       const size_t lightest = static_cast<size_t>(
-          std::min_element(shardLoad.begin(), shardLoad.end()) - shardLoad.begin());
-      symbolIds[i] = registerSymbolOnShard(symbols[i], static_cast<uint32_t>(lightest));
+          std::min_element(shardLoad.begin(), shardLoad.end()) -
+          shardLoad.begin());
+      symbolIds[i] =
+          registerSymbolOnShard(symbols[i], static_cast<uint32_t>(lightest));
       shardLoad[lightest] += weights[i];
     }
     return symbolIds;
@@ -328,9 +338,15 @@ class ShardedExchange {
     return shards_[shardId]->addLane();
   }
 
-  void start() { for (auto& s : shards_) s->start(); }
-  void stop() { for (auto& s : shards_) s->stop(); }
-  void drain() { for (auto& s : shards_) s->drain(); }  // blocks per-shard, independently
+  void start() {
+    for (auto& s : shards_) s->start();
+  }
+  void stop() {
+    for (auto& s : shards_) s->stop();
+  }
+  void drain() {
+    for (auto& s : shards_) s->drain();
+  }  // blocks per-shard, independently
 
   t_orderid submit(uint32_t symbolId, const t_order& order) {
     SymbolRoute& r = route_[symbolId];
@@ -343,8 +359,10 @@ class ShardedExchange {
   // null: skips filling it, for callers that don't need synchronous ids
   // (pack() is free under LTO when unused per-call, but the caller still
   // pays for N stack slots plus N stores to fill an array nobody reads).
-  void submitBatch(uint32_t symbolId, const t_order* orders, uint32_t count,
-                    t_orderid* outIds = nullptr) {
+  void submitBatch(uint32_t symbolId,
+                   const t_order* orders,
+                   uint32_t count,
+                   t_orderid* outIds = nullptr) {
     SymbolRoute& r = route_[symbolId];
     Shard* const shard = r.shard;
     const uint32_t laneId = r.laneId;
@@ -377,7 +395,9 @@ class ShardedExchange {
     for (const auto& s : shards_) total += s->executionCount();
     return total;
   }
-  void resetExecutionCounts() { for (auto& s : shards_) s->resetExecutionCount(); }
+  void resetExecutionCounts() {
+    for (auto& s : shards_) s->resetExecutionCount();
+  }
 
  private:
   static uint32_t hashSymbol(const Field& symbol) {
@@ -393,10 +413,13 @@ class ShardedExchange {
   static t_orderid pack(uint32_t bookId, uint32_t localId) {
     return (static_cast<t_orderid>(bookId) << 32) | localId;
   }
-  static t_orderid localOf(t_orderid orderid) { return orderid & 0xffffffffull; }
+  static t_orderid localOf(t_orderid orderid) {
+    return orderid & 0xffffffffull;
+  }
 
   std::vector<std::unique_ptr<Shard>> shards_;
-  std::vector<SymbolRoute> route_;  // not atomic: single-producer-per-shard contract
+  std::vector<SymbolRoute>
+      route_;  // not atomic: single-producer-per-shard contract
 };
 
 }  // namespace OB

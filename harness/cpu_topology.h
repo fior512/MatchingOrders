@@ -8,18 +8,18 @@
 
 #ifndef __MACH__
 
-#include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <cstdlib>
-#include <map>
-#include <thread>
-#include <utility>
-#include <vector>
+  #include <pthread.h>
+  #include <sched.h>
+  #include <unistd.h>
 
-#include <pthread.h>
-#include <sched.h>
-#include <unistd.h>
+  #include <algorithm>
+  #include <cctype>
+  #include <cstdio>
+  #include <cstdlib>
+  #include <map>
+  #include <thread>
+  #include <utility>
+  #include <vector>
 
 namespace cputopo {
 
@@ -34,11 +34,11 @@ namespace cputopo {
    spin-waiting), the standard idiom lock-free queues (moodycamel, Folly)
    use for a busy-poll loop instead of yielding every iteration. */
 inline void spin_pause() {
-#if defined(__x86_64__) || defined(__i386__)
+  #if defined(__x86_64__) || defined(__i386__)
   __builtin_ia32_pause();
-#else
+  #else
   std::this_thread::yield();
-#endif
+  #endif
 }
 
 /* Pin the calling thread to one logical cpu. No-op if cpu < 0 (used
@@ -82,7 +82,8 @@ inline std::vector<unsigned long long> irqs_per_cpu(int ncpu) {
   while (fgets(line, sizeof(line), f) != nullptr) {
     char* p = line;
     while (*p == ' ') ++p;
-    if (!isdigit(static_cast<unsigned char>(*p))) continue; /* not a device IRQ */
+    if (!isdigit(static_cast<unsigned char>(*p)))
+      continue; /* not a device IRQ */
     while (*p != ':' && *p != '\0') ++p;
     if (*p == '\0') continue;
     ++p;
@@ -98,8 +99,10 @@ inline std::vector<unsigned long long> irqs_per_cpu(int ncpu) {
    itself when topology is unavailable. */
 inline int core_of(int cpu) {
   char path[128];
-  snprintf(path, sizeof(path),
-           "/sys/devices/system/cpu/cpu%d/topology/core_id", cpu);
+  snprintf(path,
+           sizeof(path),
+           "/sys/devices/system/cpu/cpu%d/topology/core_id",
+           cpu);
   FILE* f = fopen(path, "r");
   if (f == nullptr) return cpu;
   int core = cpu;
@@ -120,13 +123,15 @@ inline std::vector<std::pair<unsigned long long, int>> ranked_quiet_cores() {
   for (int c = 0; c < ncpu; ++c) {
     const int core = core_of(c);
     core_irqs[core] += irqs[c];
-    if (core_first_cpu.find(core) == core_first_cpu.end()) core_first_cpu[core] = c;
+    if (core_first_cpu.find(core) == core_first_cpu.end())
+      core_first_cpu[core] = c;
   }
 
   std::vector<std::pair<unsigned long long, int>> ranked;
   ranked.reserve(core_irqs.size());
   for (const auto& kv : core_irqs) {
-    if (core_first_cpu[kv.first] == 0) continue; /* never hand out CPU 0's core */
+    if (core_first_cpu[kv.first] == 0)
+      continue; /* never hand out CPU 0's core */
     ranked.push_back(std::make_pair(kv.second, core_first_cpu[kv.first]));
   }
   std::sort(ranked.begin(), ranked.end());
@@ -160,5 +165,6 @@ inline std::vector<int> pick_cpus(int n) {
 }
 
 }  // namespace cputopo
+
 
 #endif  // __MACH__
