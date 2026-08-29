@@ -1,22 +1,7 @@
-/* DPDK RX benchmark: kernel-bypass counterpart to bench_ingest_rx.cpp.
- * Same decode (itch::Decoder, see itch_wire.h) and same measurement shape
- * (fixed warmup, fixed measurement window, ns/order), swapping the
- * loopback-UDP send()/recv() path for rte_eth_rx_burst() against a real
- * NIC bound to vfio-pci. See PERFORMANCE.md item 5.
- *
- * Frames are raw Ethernet, not UDP: no IP/UDP header to parse, no port to
- * bind. kItchEtherType (0x88b5, IEEE 802 "Local Experimental Ethertype 1",
- * never assigned to a real protocol) tags frames this decoder should read;
- * anything else on the wire (ARP, LLDP, real LAN traffic reaching this
- * NIC) is counted separately and skipped, never fed to the decoder.
- *
- * This binary only receives. A separate sender (another host on the same
- * L2 segment, addressing kItchEtherType frames to this NIC's MAC) is
- * required to put a real number on it - see PERFORMANCE.md for the
- * companion sender.
- *
+/* Real NIC via vfio-pci, raw Ethernet frames (no IP/UDP parse). kItchEtherType
+ * (0x88b5, unassigned) tags frames to decode; anything else is counted and
+ * skipped. Needs an external sender on the same L2 segment, see PERFORMANCE.md.
  * Run: sudo ./bench_dpdk_rx -l 0-1 -n 4 -a <pci addr>
- * (EAL args before the binary's own; this binary takes no args of its own)
  */
 
 #include <rte_debug.h>
@@ -73,14 +58,8 @@ struct Window {
 
 enum class Phase { kWaiting, kWarmup, kMeasuring, kDone };
 
-/* Drains the RX ring continuously; counts orders only while in kMeasuring.
-   Starts in kWaiting: the sender runs on a separate machine, no way to
-   synchronize its start time with this process's launch, so this loop
-   waits for the first tagged frame to actually arrive before starting its
-   own clock - removes the need to hand-time 2 commands on 2 machines
-   within a fixed window. Same shape as bench_ingest_rx.cpp's consumer
-   loop otherwise, no separate producer thread here - DPDK's traffic
-   source is external, not spawned by this binary. */
+// starts in kWaiting: sender is a separate machine, no way to sync clocks,
+// so wait for first tagged frame instead of hand-timing 2 hosts
 Window drain(uint16_t port_id) {
   itch::Decoder dec;
   rte_mbuf* bufs[kBurstSize];

@@ -15,42 +15,16 @@
 
 namespace counters {
 
-/// Parameters to control benchmarking behavior.
-///
-/// The benchmark performs two levels of repetition:
-/// - Outer iterations (``min_repeat`` / ``max_repeat``): the main warm-up and
-///   measurement loop. We run the outer loop `N` times to collect multiple
-///   samples and compute averages / best / worst results.
-/// - Inner iterations (abstracted by ``inner_max_repeat`` /
-///   ``min_time_per_inner_ns``): when a single call to the tested function is
-///   too fast to measure reliably, the implementation runs the callable `M`
-///   times in a tight inner loop and measures that block. All recorded counters
-///   are then divided by `M` to produce per-call results. This keeps the API
-///   semantics identical: users receive metrics "as if" the callable ran once,
-///   while benefiting from more stable timing for very short functions.
-///
-/// All fields have sensible defaults; override only those you need.
+// Outer loop (min_repeat/max_repeat) collects N samples.
+// Inner loop (min_time_per_inner_ns) unrolls M calls when one call is too fast to time, then divides by M.
 struct bench_parameter {
-  /// Minimum number of outer iterations (warmup + measurement).
-  ///
-  /// The outer loop count `N` controls how many independent samples are
-  /// collected. If the warm-up period (after `min_repeat` iterations) is too
-  /// short the outer loop may be increased (up to `max_repeat`).
   size_t min_repeat = 10;
 
-  /// Minimum total warm-up time in nanoseconds.
-  /// If the total warm-up time (after `min_repeat` iterations) is less than
-  /// this value the number of iterations is increased (up to `max_repeat`).
   size_t min_time_ns = 400000000;  // 0.4 s
 
-  /// Maximum number of outer iterations.
-  /// Guards against runaway increases when trying to reach `min_time_ns`.
+  // Caps growth when chasing min_time_ns.
   size_t max_repeat = 1000000;
-  /// Minimum time per inner iteration in nanoseconds.
-  /// When a single call is too fast to measure reliably, the implementation
-  /// runs the callable multiple times in a tight inner loop. This ensures
-  /// stable timing for very short functions. If you set this value too low,
-  /// the timings might be unstable or wrong.
+  // Too low and short functions measure unstable/wrong.
   size_t min_time_per_inner_ns = 30000;
 };
 
@@ -92,9 +66,7 @@ COUNTERS_FLATTEN void call_ntimes(Func&& func) {
   throw std::runtime_error("Unsupported M in call_ntimes");
 }
 
-// Runtime dispatcher that maps some common repetition counts to
-// compile-time unrolled instantiations. Allowed compile-time sizes:
-// 1, 10, 100, 1000, 10000. Other values fall back to a simple loop.
+// Only 1/10/100/1000/10000 have compile-time unrolled instantiations.
 template <typename Func>
 inline void call_ntimes_runtime(Func&& func, size_t M) {
   switch (M) {
@@ -130,7 +102,6 @@ size_t bench_compute_repeat_impl(Function&& function,
   if (N == 0) {
     N = 1;
   }
-  // Warm-up
   event_aggregate warm_aggregate{};
   for (size_t i = 0; i < N; i++) {
     collector.start();
@@ -145,20 +116,17 @@ size_t bench_compute_repeat_impl(Function&& function,
   return N;
 }
 
-// Compile-time specialized bench implementation for a fixed inner repeat M.
 template <size_t M, class Function>
 event_aggregate bench_impl(Function&& function,
                            size_t min_repeat,
                            size_t min_time_ns,
                            size_t max_repeat) {
   static thread_local event_collector collector;
-  // Let us determine the outer repeat count N first.
   size_t N = bench_compute_repeat_impl<M>(std::forward<Function>(function),
                                           collector,
                                           min_repeat,
                                           min_time_ns,
                                           max_repeat);
-  // Measurement
   event_aggregate aggregate{};
   for (size_t i = 0; i < N; i++) {
     collector.start();
@@ -180,9 +148,9 @@ event_aggregate bench(Function&& function,
   auto fn = std::forward<Function>(function);
   size_t N = min_repeat;
   constexpr size_t max_inner_M = 10000;
-  // if function() is too fast, repeat it M times to get a measurable time.
+  // Repeat M times when a single call is too fast to measure.
   size_t M = 1;
-  call_ntimes_runtime(fn, M);  // call it once to warm up any caches, etc.
+  call_ntimes_runtime(fn, M);  // warm up caches before timing
   while (M < max_inner_M) {
     collector.start();
     call_ntimes_runtime(fn, M);
@@ -197,7 +165,6 @@ event_aggregate bench(Function&& function,
     }
   }
 
-  // Dispatch to compile-time specialized implementation for common M values.
   switch (M) {
     case 1:
       return bench_impl<1>(std::forward<Function>(function),
@@ -225,7 +192,6 @@ event_aggregate bench(Function&& function,
                                min_time_ns,
                                max_repeat);
     default:
-      // Fallback to generic runtime implementation
       throw std::runtime_error("unreachable");
       break;
   }

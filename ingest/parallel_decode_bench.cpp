@@ -1,15 +1,7 @@
-// Same-workload comparator: raw std::thread vs OpenMP vs Taskflow, on a
-// real compute-bound loop (ITCH decode, ~17.8K messages, fits L1/L2 - not
-// memory-bound). decode_bench.cpp's single-thread number is the baseline;
-// this fans the same decode out across N threads 3 ways to answer "is
-// Taskflow/OpenMP actually faster than raw threads here" with a number
-// instead of a guess. Taskflow via for_each_index (its algorithm library,
-// not the executor-as-threadpool pattern tools/itch_traffic_gen.cpp uses -
-// different Taskflow API surface, its own partitioner).
-//
-// Per-message decode is safe to parallelize: itch::Decoder only mutates
-// locate_to_symbol on a Stock Directory message; this loop only sees
-// Add/Delete (locate table already seeded, read-only from here on).
+// Compares raw std::thread vs OpenMP vs Taskflow on the same workload
+// (~17.8K msgs, fits L1/L2, compute bound not memory bound).
+// Safe to parallelize: locate table is seeded once and read only here,
+// Decoder only mutates it on Stock Directory msgs, which this loop skips.
 
 #include <omp.h>
 
@@ -62,7 +54,6 @@ int main() {
     return std::make_pair(start, end);
   };
 
-  // 1 thread: baseline.
   {
     const auto t0 = Clock::now();
     for (int r = 0; r < reps; ++r) {
@@ -76,7 +67,6 @@ int main() {
            ns_per_order(t1 - t0, n, reps));
   }
 
-  // Raw std::thread.
   {
     const auto t0 = Clock::now();
     for (int r = 0; r < reps; ++r) {
@@ -99,7 +89,6 @@ int main() {
            ns_per_order(t1 - t0, n, reps));
   }
 
-  // OpenMP.
   {
     omp_set_num_threads(threads);
     const auto t0 = Clock::now();
@@ -119,7 +108,8 @@ int main() {
            ns_per_order(t1 - t0, n, reps));
   }
 
-  // Taskflow, for_each_index (algorithm library, own partitioner).
+  // for_each_index: Taskflow's algorithm library, not the
+  // executor-as-threadpool pattern tools/itch_traffic_gen.cpp uses.
   {
     tf::Executor executor(static_cast<size_t>(threads));
     const auto t0 = Clock::now();

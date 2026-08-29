@@ -1,18 +1,5 @@
-// Does MPI beat shard.h's shared-memory design for this workload?
-// shard.h already shards by symbol across cores with a lock-free SPSC
-// ring (see PERFORMANCE.md's sharding sections) - that only works inside
-// 1 machine. MPI's real fit, per the existing "Multi-VM sharding" TODO
-// item, is spreading shards across separate machines once a single box's
-// core count runs out. This measures the same-box case first: is MPI's
-// message-passing overhead worth it even before crossing a network, or
-// does it only pay off once you're actually distributed.
-//
-// 1 producer rank (rank 0) + N worker ranks, each worker owns 1 symbol
-// (same "1 shard = 1 symbol" simplification bench_sharded.cpp uses).
-// Producer sends the replayed feed as batched Command structs (matches
-// shard.h's own kBatchSize=256 batching - per-message MPI_Send would hit
-// the same per-message tax score.cpp's original harness paid).
-//
+// shard.h's SPSC ring only works inside 1 machine: measures MPI's message
+// passing overhead same box, before crossing a network.
 // Run: mpirun -np <workers+1> ./bench_mpi <replays>
 
 #include <mpi.h>
@@ -32,9 +19,8 @@ namespace {
 constexpr uint32_t kBatchSize = 256;
 constexpr long long kExecsPerReplay = 33774;  // same feed as bench_sharded.cpp
 
-// enum Type : uint8_t { Add, Cancel, Reset }, bookId, union{order, orderid}.
-// Matches shard.h's Command layout exactly (POD, safe to MPI_BYTE across
-// ranks - homogeneous x86_64 job, no serialization needed).
+// POD, matches shard.h's Command layout: safe to MPI_BYTE across ranks
+// on a homogeneous x86_64 job, no serialization needed.
 struct Command {
   uint8_t type;
   uint32_t bookId;
@@ -67,9 +53,7 @@ void producerRank(int numWorkers, int replays) {
       for (int i = 0; i < n; ++i) {
         Command cmd;
         cmd.bookId = 0;
-        // price == 0 is this feed's cancel sentinel (size carries the
-        // order id to cancel), same convention feedOnce() uses in
-        // sharding/bench.cpp - not really an Add with price 0.
+        // price == 0 is the feed's cancel sentinel: size carries the order id.
         if (raw_feed[i].price == 0) {
           cmd.type = kCancel;
           cmd.orderid = raw_feed[i].size;
@@ -97,10 +81,8 @@ void producerRank(int numWorkers, int replays) {
                  MPI_COMM_WORLD);
         batch.clear();
       }
-      // Reset between replays, same as bench_sharded.cpp's resetSymbol():
-      // without it, replay r+1 starts from replay r's already-filled book
-      // instead of a fresh one, and execution counts stop matching
-      // kExecsPerReplay per replay.
+      // Reset between replays: else replay r+1 starts from r's filled book
+      // and execution counts stop matching kExecsPerReplay.
       if (r + 1 < replays)
         MPI_Send(nullptr, 0, MPI_BYTE, worker, 3, MPI_COMM_WORLD);
     }
@@ -108,9 +90,8 @@ void producerRank(int numWorkers, int replays) {
     MPI_Send(nullptr, 0, MPI_BYTE, worker, 1, MPI_COMM_WORLD);
   }
 
-  // Wait for every worker's completion ack before timing stops - the
-  // producer finishing its sends doesn't mean the workers finished
-  // matching, MPI_Send only guarantees the local buffer is free to reuse.
+  // Wait for every worker's ack before stopping: MPI_Send returning only
+  // means the local buffer is free, not that the worker finished matching.
   long long totalExecs = 0;
   for (int worker = 1; worker <= numWorkers; ++worker) {
     long long execs = 0;
@@ -140,9 +121,8 @@ void producerRank(int numWorkers, int replays) {
 
 void workerRank(int rank) {
   (void)rank;
-  // Heap, not stack: OrderBook is ~33MB (kMaxNumOrders=2,000,000 arena,
-  // see engine/constants.h), well past the default 8MB stack. A stack
-  // local here segfaults on the first touch past the guard page.
+  // Heap, not stack: OrderBook is ~33MB (kMaxNumOrders arena, engine/constants.h),
+  // past the default 8MB stack; a stack local segfaults on first touch past the guard page.
   auto book = std::make_unique<OB::OrderBook>();
   book->initialize();
   std::vector<Command> buf(kBatchSize);

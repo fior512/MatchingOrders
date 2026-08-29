@@ -1,11 +1,3 @@
-// Multi-threaded raw-Ethernet ITCH-wire traffic generator, companion to
-// bench_dpdk_rx.cpp / dpdk/rx.cpp. N worker threads, each its own
-// AF_PACKET socket, same pre-built frame, pinned to distinct quiet
-// physical cores (cpu_topology.h). --engine selects Taskflow's executor
-// (work-stealing thread pool, not its default task-graph usecase) or raw
-// std::thread - see PERFORMANCE.md, they tie here since threads are
-// long-lived, not respawned per unit of work.
-//
 // Needs root (raw sockets).
 // Usage:
 //   sudo ./itch_traffic_gen --iface eth0 --dst-mac 58:11:22:bb:fc:8e --duration 5 --msgs-per-frame 32 --threads 4 --engine taskflow
@@ -76,7 +68,7 @@ int iface_index(const std::string& iface) {
   return ifr.ifr_ifindex;
 }
 
-// Big-endian put helpers - matches itch_wire.h's on-wire layout.
+// Matches itch_wire.h's on-wire layout.
 uint8_t* put_u8(uint8_t* p, uint8_t v) {
   *p = v;
   return p + 1;
@@ -184,8 +176,7 @@ int main(int argc, char** argv) {
   const std::vector<uint8_t> dir_frame =
       build_frame(dst, src, build_directory(locate, symbol));
 
-  // Seed handshake: 1 directory frame before the real traffic - locate
-  // table must be populated before any Add/Delete referencing it arrives.
+  // Locate table must be populated before any Add/Delete referencing it arrives.
   {
     int fd = socket(AF_PACKET, SOCK_RAW, htons(kEtherType));
     sockaddr_ll addr{};
@@ -231,11 +222,8 @@ int main(int argc, char** argv) {
   uint64_t total_frames = 0;
 
   if (engine == "taskflow") {
-    // Threads are long-lived (run for the whole `duration`), not
-    // respawned per unit of work - unlike parallel_decode_bench.cpp's
-    // fork-per-rep comparison, launch overhead here is a 1-time cost, so
-    // raw std::thread and Taskflow's executor are expected to tie. See
-    // PERFORMANCE.md for the measured numbers confirming that.
+    // Threads live for the whole duration, not respawned per unit of work,
+    // so launch overhead is a one-time cost: expect this to tie with raw std::thread.
     tf::Executor executor(static_cast<size_t>(threads));
     std::vector<std::future<uint64_t>> futures;
     futures.reserve(static_cast<size_t>(threads));

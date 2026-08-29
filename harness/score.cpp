@@ -43,25 +43,12 @@ long long timediff(struct timespec start, struct timespec end);
 void print_cpuaffinity();
 void current_utc_time(struct timespec* ts);
 
-// CPU selection (which physical core gets the producer/consumer) lives in
-// cpu_topology.h, shared with shard.h's per-shard core pinning. See that
-// header for why CPU 0 and SMT siblings of busy IRQ handlers are avoided.
 #ifndef __MACH__
 using cputopo::pick_cpu;
 #endif
 
-// ---------------------------------------------------------------------------
-// Timer overhead.
-//
-// Measured region is bracketed by two clock reads, so their cost gets
-// added to every sample and counted as engine latency. On this box
-// clock_gettime() costs ~15 ns/call, ~30 ns on a batch whose mean is
-// ~72 ns. Two fifths of the reported mean is the act of measuring.
-//
-// calibrate_timer_ns() measures that cost so the report can state it
-// instead of hiding it. rdtsc (~6.5 ns/call) is the default bracket,
-// less observer effect than clock_gettime; QC_TIMER=gettime switches
-// back for comparison. Either way the overhead is reported, not hidden.
+// clock_gettime() costs ~15ns/call, ~30ns/batch on a ~72ns mean: reported so it isn't hidden.
+// rdtsc (~6.5ns/call) is the default, less observer effect. QC_TIMER=gettime switches back.
 static bool g_use_tsc = true;
 static double g_tsc_ns_per_tick = 0.0;
 static double g_timer_overhead_ns = 0.0;
@@ -120,69 +107,26 @@ void current_utc_time(struct timespec* ts) {
 }
 
 
-/* This script provides indicative unofficial score.
-   Lowest score wins.
-
-   Run Ubuntu 10.10 with the kernel option isocpus=1
-   and match "Detailed information about judging
-   platform", on the challenge webpage, to make this as
-   close to the judging environment as possible.
-
-   The benchmark runs the full feed `replays` times against a freshly
-   initialized book, measuring:
-     1. per-batch latency (the official-ish score: 0.5 * (mean + sd)),
-     2. hardware counters per replay (cycles, instructions, branches,
-        branch misses, cache misses) when perf is available,
-     3. a stabilized whole-pipeline measurement via counters::bench,
-        which repeats the run until enough samples/warm-up time is
-        collected (more data, less noise).
-
-   Feed path: a dedicated producer thread publishes each replay of the raw
-   feed into a lock-free SPSC ring buffer (spsc_queue.h); the consumer (the
-   matching engine) drains it batch by batch. A per-replay rendezvous
-   (go/ready flags) keeps the producer ahead of the consumer, so the measured
-   region is the pure consumer-side drain (pop + dispatch) of pre-staged
-   messages, excluding producer/feed latency.
-*/
+// Unofficial indicative score, lowest wins. Run with isocpus=1 to match the judging platform.
+// Producer stages each replay into an SPSC ring, consumer drains it, so latency excludes feed cost.
 
 void execution(t_execution exec) {};
 
 
-// Number of replays of the full feed: more replays => more samples and
-// a tighter, more stable estimate of the latency distribution.
 static const int kReplays = 500;
-// Orders delivered to the engine per measurement batch.
 static const int kMsgBatchSize = 10;
-// Full-feed warm-up replays before any measurement starts.
 static const int kWarmupReplays = 20;
-
-// ---------------------------------------------------------------------------
-// SPSC feed plumbing.
-//
-// A dedicated producer thread publishes a whole replay of the raw feed
-// into a lock-free SPSC ring buffer (spsc_queue.h). The consumer (matching
-// engine) drains it batch by batch. A per-replay rendezvous (go/ready)
-// keeps the producer ahead of the consumer, so the measured region is
-// pure consumer-side drain (pop + dispatch) of pre-staged messages, no
-// producer/feed latency, no cross-thread scheduling jitter.
-// ---------------------------------------------------------------------------
 
 static SpscBatchQueue<t_order, 65536> g_feed_queue;
 static std::atomic<bool> g_producer_stop{false};
 
-
-// Producer rendezvous. Producer blocks on a condition variable instead of
-// polling with sleep_for(100us). A sleeping poller re-arms a hrtimer ~10k
-// times/sec on its core for the whole measured region, and those
-// interrupts show up as jitter in the consumer's batch latencies (they
-// perturb the shared uncore, wakeups are scheduler activity next door).
-// Parked on a futex, the producer is genuinely idle while we measure.
+// CV wait instead of sleep_for(100us) poll: a sleeping poller re-arms a hrtimer
+// ~10k times/sec, and those interrupts jitter the consumer's batch latencies.
 static std::mutex g_rendezvous_mtx;
 static std::condition_variable g_rendezvous_cv;
 static bool g_replay_go = false;     // consumer -> producer: stage a replay
 static bool g_replay_ready = false;  // producer -> consumer: replay staged
 
-/* Producer thread: publishes one replay of the raw feed per rendezvous. */
 void producer_main(int raw_feed_len) {
   const int publish_len = (raw_feed_len / kMsgBatchSize) * kMsgBatchSize;
   for (;;) {
@@ -207,7 +151,7 @@ void producer_main(int raw_feed_len) {
 }
 
 
-/* Stage a whole replay into the SPSC (producer rendezvous). Not timed. */
+// Not timed.
 void stage_replay() {
   {
     std::lock_guard<std::mutex> lock(g_rendezvous_mtx);
@@ -222,16 +166,12 @@ void stage_replay() {
 }
 
 
-/* Drain one batch from the pre-staged replay. Timed.
-   Zero-copy fast path: dispatch straight out of the SPSC buffer (peek/skip)
-   so each message is read once instead of copied to a stack array first.
-   A batch that wraps the ring falls back to the copying consume(). */
+// Timed. Zero-copy peek/skip fast path; a batch wrapping the ring falls back to consume().
 void drain_feed_batch() {
   uint32_t cnt = 0;
   const t_order* batch = g_feed_queue.peek(kMsgBatchSize, &cnt);
   if (batch != nullptr && cnt == kMsgBatchSize) {
-    /* Pull the next batch's lines into this core's caches while we
-       dispatch the current one. */
+    // Prefetch next batch's lines while dispatching the current one.
     g_feed_queue.prefetch_ahead(kMsgBatchSize, kMsgBatchSize);
     for (int k = 0; k < kMsgBatchSize; ++k) {
       if (batch[k].price == 0) {
@@ -256,7 +196,6 @@ void drain_feed_batch() {
 }
 
 
-/* Feed [begin, end) to the engine through the SPSC, batch by batch. */
 void feed(unsigned begin, unsigned end) {
   stage_replay();
   for (unsigned i = begin; i + kMsgBatchSize <= end; i += kMsgBatchSize) {
@@ -266,25 +205,16 @@ void feed(unsigned begin, unsigned end) {
 
 
 #ifndef __MACH__
-// Best-effort isolation of the measured thread. Each of these targets a
-// specific outlier source seen in the sample stream. None changes what
-// the engine does.
-//
-// Without them a single ~1 ms sample among 1.79M can dominate `sd`
-// outright: one 1,081,840 ns outlier contributes sqrt((1081840 - mean)^2
-// / 1787500) ~= 810 ns of standard deviation on its own, ten times the
-// mean. Score is 0.5 * (mean + sd), so that one sample outweighs the
-// entire matching engine.
+// A single ~1ms outlier among 1.79M samples can 10x sd on its own (score is 0.5*(mean+sd)),
+// so isolate the measured thread from faults and preemption.
 static void isolate_measured_thread() {
-  /* Fault in and pin down every page we own, so no minor fault, THP
-     promotion or reclaim event lands inside the measured region. */
+  // Pin every page so no minor fault or THP event lands inside the measured region.
   if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
     printf("note: mlockall failed (%s), expect occasional fault outliers\n",
            strerror(errno));
   }
 
-  /* Run ahead of ordinary tasks so the scheduler cannot preempt a batch.
-     Needs CAP_SYS_NICE or a non-zero RLIMIT_RTPRIO; degrade quietly. */
+  // Needs CAP_SYS_NICE or nonzero RLIMIT_RTPRIO, degrades quietly otherwise.
   struct sched_param sp;
   sp.sched_priority = 80;
   if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
@@ -307,12 +237,9 @@ int main() {
   const int batches_per_replay = raw_feed_len / kMsgBatchSize;
   const size_t samples = (size_t)kReplays * batches_per_replay;
 
-  // Start the feed producer thread (kept running through warm-up, the
-  // measured replays and the stabilized whole-pipeline measurement).
   std::thread producer(producer_main, raw_feed_len);
 
-  // Pin the producer to a dedicated core so it never steals the consumer's
-  // core (which would flush its caches and create spurious outliers).
+  // Dedicated core so producer never steals the consumer's core and flushes its caches.
 #ifndef __MACH__
   const int consumer_cpu = pick_cpu("QC_CONSUMER_CPU", 0);
   const int producer_cpu = pick_cpu("QC_PRODUCER_CPU", 1);
@@ -323,16 +250,14 @@ int main() {
   CPU_SET(producer_cpu, &pset);
   pthread_setaffinity_np(producer.native_handle(), sizeof(pset), &pset);
 
-  // Pin the consumer (this thread) to another dedicated core as well, so the
-  // scheduler cannot migrate it mid-run and flush its caches.
+  // So the scheduler cannot migrate the consumer mid-run and flush its caches.
   cpu_set_t cset;
   CPU_ZERO(&cset);
   CPU_SET(consumer_cpu, &cset);
   sched_setaffinity(0, sizeof(cset), &cset);
 #endif
 
-  // Timer selection and calibration, after pinning so the numbers reflect
-  // the core the measurement actually runs on.
+  // After pinning so the numbers reflect the core the measurement runs on.
   {
     const char* timer = getenv("QC_TIMER");
     g_use_tsc = (timer == nullptr || strcmp(timer, "gettime") != 0);
@@ -352,25 +277,14 @@ int main() {
     }
   }
 
-  // ------------------------------------------------------------------
-  // Warm-up: run the full pipeline a few times so caches, branch
-  // predictors and TLB state reflect steady-state behavior.
-  // ------------------------------------------------------------------
   for (int j = 0; j < kWarmupReplays; ++j) {
     init();
     feed(0, raw_feed_len);
     destroy();
   }
 
-  // ------------------------------------------------------------------
-  // Batch-level latency distribution + per-replay hardware counters.
-  // Every replay re-initializes the book, so all samples are measured
-  // against a clean state, exactly like the judging harness.
-  // ------------------------------------------------------------------
-  // 14 MB of sample storage. Touch every page before the measured loop: the
-  // first store to a fresh page takes a minor fault (and, with transparent
-  // huge pages, a 2 MB zeroing fault), which lands in the middle of the run
-  // and perturbs the samples around it.
+  // Touch every page before the measured loop: first store to a fresh page takes
+  // a minor fault (or a 2MB THP zeroing fault), which would perturb samples around it.
   std::vector<long long> late(samples);
   for (size_t i = 0; i < samples; i += 512) late[i] = 1;
   std::fill(late.begin(), late.end(), 0);
@@ -407,7 +321,6 @@ int main() {
     destroy();
   }
 
-  // --- latency statistics: mean / sd / min / max ---------------------
   long long late_total = 0LL;
   long long late_min = late[0];
   long long late_max = late[0];
@@ -447,13 +360,8 @@ int main() {
          late_mean - g_timer_overhead_ns,
          (late_mean - g_timer_overhead_ns) / kMsgBatchSize);
 
-  // --- robust view of the same samples ------------------------------------
-  // `sd` is not a property of the engine: it is quadratic in the worst
-  // outlier, so one preempted batch in 1.79M samples can multiply the score
-  // by ten while the matching code is byte-for-byte identical. Percentiles
-  // show what the engine actually does; the trimmed score shows what the
-  // official number would be on an idle machine. Report both, and treat the
-  // official score as reproducible only when trimmed and untrimmed agree.
+  // sd is quadratic in the worst outlier: one preempted batch in 1.79M can 10x the score.
+  // Trust the official score only when trimmed and untrimmed percentiles agree.
   {
     std::vector<long long> sorted(late);
     std::sort(sorted.begin(), sorted.end());
@@ -484,11 +392,7 @@ int main() {
         p99,
         p999,
         p9999);
-    /* Throughput implied by each latency percentile: a batch of
-       kMsgBatchSize orders taking that long, back to back. Not a
-       measured aggregate rate. This is what each percentile's latency
-       implies about instantaneous per-batch throughput, for comparison
-       against the mean-derived M orders/s figure. */
+    /* Implied by latency per percentile, not a measured aggregate rate. */
     printf(
         "  throughput @ percentile (orders/batch=%d): p50 %1.2f M/s | p90 "
         "%1.2f M/s"
@@ -505,7 +409,6 @@ int main() {
            0.5 * (tmean + tsd));
   }
 
-  // --- per-replay hardware counters from the same runs ----------------
   if (have_counters) {
     counters::event_aggregate agg;
     for (size_t j = 0; j < replay_counts.size(); ++j) agg << replay_counts[j];
@@ -523,17 +426,10 @@ int main() {
     printf(" | cache-miss %1.0f\n", agg.cache_misses());
   }
 
-  // ------------------------------------------------------------------
-  // Stabilized whole-pipeline measurement via counters::bench.
-  // bench() repeats the callable in a tight inner loop when a single
-  // call is too fast to time reliably, and collects `min_repeat` outer
-  // samples (growing the count until `min_time_ns` of warm-up has been
-  // spent). This yields best / average / worst plus perf counters.
-  // ------------------------------------------------------------------
   counters::bench_parameter params;
-  params.min_repeat = 50;             // at least 50 measured replays
-  params.min_time_ns = 500000000ULL;  // keep sampling until ~0.5 s
-  params.max_repeat = 100000;         // guard against runaway growth
+  params.min_repeat = 50;
+  params.min_time_ns = 500000000ULL;
+  params.max_repeat = 100000;
   params.min_time_per_inner_ns = 30000;
 
   counters::event_aggregate whole = counters::bench(
@@ -565,7 +461,6 @@ int main() {
     printf(" | cache-miss %1.0f\n", whole.cache_misses());
   }
 
-  // Stop the producer and reap the thread.
   {
     std::lock_guard<std::mutex> lock(g_rendezvous_mtx);
     g_producer_stop.store(true, std::memory_order_relaxed);

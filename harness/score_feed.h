@@ -1,8 +1,6 @@
 #include "types.h"
 
-/* Raw simulated order and cancel data feed
-   orders with price = 0 correspond to
-   cancels with orderid=size */
+// price == 0 means this row is a cancel, orderid encoded in size.
 
 t_order raw_feed[] = {
     {"SYM", "ID8", 0, 4799, 500},    {"SYM", "ID4", 0, 4799, 800},

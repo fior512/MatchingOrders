@@ -1,35 +1,15 @@
-// Per-call latency for each real OrderBook operation, individually timed
-// (not batched like bench.cpp/score.cpp). This repo has exactly 2 public
-// mutating operations: limit() (add, may match inline) and cancel().
-// There is no modify/replace and no separate match() or getOrder() API -
-// see PERFORMANCE.md's TODO item 11 and the gateway section's order-id
-// gap. Measuring those here would mean benchmarking code that doesn't
-// exist.
+// Per-call latency, individually timed (unlike batched bench.cpp/score.cpp).
+// 3 phases: add no cross, cancel, add crossing (1 match). Only the timed
+// call in each phase counts, setup is untimed.
 //
-// 3 phases, each on a fresh OrderBook, rdtsc-timed per call:
-//   1. Add, resting (no cross): bid side only.
-//   2. Cancel: cancels the orders phase 1 just inserted.
-//   3. Add, crossing (1 match): a resting ask at price P size S, then a
-//      bid at price P size S that consumes exactly that 1 resting order.
-//      Only the crossing call is timed; the resting setup call is not.
+// Single-call timing hits discrete rdtsc tick values, not a spread: TSC
+// quantization, not real variance. report() prints that table as is.
+// measureTimerOverheadNs() reports the lfence;rdtsc pair's own cost so it
+// does not silently inflate the mean op cost.
 //
-// Single-call timing (default, no flags) showed the per-call cost is a
-// handful of discrete rdtsc-tick values, not a continuous spread: TSC
-// quantization (lfence;rdtsc granularity), not a smooth distribution -
-// report() prints that discrete value table rather than fabricating a
-// fine-grained histogram over a gap that isn't there.
-//
-// The lfence;rdtsc pair itself costs real time - measureTimerOverheadNs()
-// reports it so "mean op cost" isn't silently inflated by the timer
-// measuring it.
-//
-// --dist-svg <path> instead runs a second, batched measurement (see the
-// kDistBatch comment below) and writes a real per-order distribution to
-// an SVG file. RAW_BATCH_SEQ=1 (with --dist-svg) dumps the individual
-// per-call ticks of phase 3's first batch to stderr - a perturbing
-// diagnostic (it reintroduces per-call lfence overhead) for inspecting
-// whether a batch's fast/slow split looks patterned, not for the real
-// measurement.
+// --dist-svg <path> instead batches (see kDistBatch below) for a real
+// per-order distribution. RAW_BATCH_SEQ=1 dumps phase 3's first batch to
+// stderr for inspection, reintroduces per-call overhead so not for real use.
 
 #include <sched.h>
 #include <time.h>
@@ -55,8 +35,7 @@ void execution(t_execution exec) { (void)exec; }
 namespace {
 
 constexpr int kSamples = 200000;
-constexpr size_t kRestingDepthCap =
-    8;  // phase 1: bound FIFO depth, see header comment
+constexpr size_t kRestingDepthCap = 8;  // phase 1: bound FIFO depth
 
 static inline uint64_t rdtsc_now() {
   unsigned lo, hi;
@@ -64,8 +43,7 @@ static inline uint64_t rdtsc_now() {
   return (static_cast<uint64_t>(hi) << 32) | lo;
 }
 
-// Seconds-per-tick for the invariant TSC, against CLOCK_MONOTONIC.
-// Same calibration harness/score.cpp uses.
+// Seconds per tick for the invariant TSC, calibrated against CLOCK_MONOTONIC.
 double calibrateTscNsPerTick() {
   struct timespec a, b;
   clock_gettime(CLOCK_MONOTONIC, &a);
@@ -113,12 +91,8 @@ struct Result {
   }
 };
 
-// Report the actual discrete value table: every tick value that accounts
-// for >=0.05% of samples gets its own row, ns-converted; everything below
-// that (scheduler/interrupt noise, individually rare) folds into one tail
-// row with its own count and max. This is the real distribution - most of
-// it lives in 2-4 rows, and the tail row is exactly the part a smooth
-// N-bin histogram would smear into noise.
+// Rows for tick values >=0.05% of samples, ns-converted. Rest folds into
+// one tail row (scheduler/interrupt noise) instead of a smeared histogram.
 void report(const Result& r, double ns_per_tick, double timerOverheadNs) {
   const double mean_ticks = [&] {
     double s = 0;
@@ -165,10 +139,8 @@ void report(const Result& r, double ns_per_tick, double timerOverheadNs) {
   printf("\n");
 }
 
-// Emit ready-to-embed SVG <rect> bars for this result: log10(count) height,
-// one bar per row above the 0.05%% cutoff plus one "tail" bar. Geometry is
-// computed here, not by hand in the write-up, so a wrong bar height is a
-// bug in this function, not a copy-paste arithmetic slip.
+// SVG bars, log10(count) height, one per row above the 0.05% cutoff plus
+// a tail bar. Geometry computed here, not hand-placed in the write-up.
 void emitSvgRows(const Result& r,
                  double ns_per_tick,
                  double plotX,
@@ -235,59 +207,21 @@ void emitSvgRows(const Result& r,
   }
 }
 
-// A single rdtsc read has an ~10ns floor (the lfence;rdtsc pair itself,
-// see measureTimerOverheadNs) and the op underneath it is cheaper than
-// that, so per-call timing only ever sees a handful of quantized tick
-// values (see the single-call report() above) - that is real, but it
-// is the timer's resolution, not the op's actual variance.
-//
-// To see the real per-order variance, time a whole batch of kDistBatch
-// calls with one rdtsc pair around the batch and divide by kDistBatch,
-// like harness/score.cpp's own batch-latency number. A batch's ns/order
-// is a sum of kDistBatch per-call costs, each one of the ~2 quantized
-// tick values from the single-call table above - so the batch outcome
-// has a HARD ceiling of kDistBatch+1 distinct achievable values (0 to
-// kDistBatch calls landing on the slower tick). Bin count must stay
-// under that ceiling or most bins are guaranteed empty regardless of
-// sample count - that isn't a lack of data, it's the actual finite
-// support of a Binomial-mixture distribution. kDistBatch is picked
-// large enough (500+1 achievable values) that a 200-bin histogram
-// doesn't hit that ceiling; buildHistogram's caller also clamps to the
-// observed distinct count as a second safety net.
-// Order ids are a monotonic counter, never reused (order_book.cpp's
-// curOrderID_), and size_/trader_/next_ are fixed arrays sized
-// kMaxNumOrders (constants.h) - so total limit() calls on one OrderBook
-// instance must stay well under kMaxNumOrders. Phase 3 calls limit()
-// twice per batched order (untimed resting ask + timed crossing bid), so
-// it is the binding constraint: 2 * kDistOrders + warm-up must clear
-// kMaxNumOrders with real margin.
-// kDistBatch bigger -> finer step size (10ns/kDistBatch) AND a wider
-// achievable-sum range for low-variance phases (cancel, crossing), whose
-// distinct-bin count was capped low (28-30 distinct) and PROVEN sample-
-// count-independent: it stayed at 28-30 across a 300 -> 30,000,000 batch
-// range (100000x). That confirms the ceiling is set by kDistBatch, not
-// by sample count - so this round raises kDistBatch 3x (3000 -> 9000)
-// instead of adding more samples again. Batch counts below are divided
-// by the same 3x to hold total orders/phase - and runtime - about where
-// they were.
+// Single-call timing only sees timer quantization, not real variance
+// (rdtsc floor ~10ns dwarfs the op). Batching kDistBatch calls under one
+// rdtsc pair and dividing recovers real per-order variance.
+// A batch's achievable sums are capped at kDistBatch+1 distinct values
+// (finite Binomial-mixture support), so bin count must stay under that.
+// kDistBatch=9000 clears 200 histogram bins with margin.
 constexpr int kDistBatch = 9000;
 constexpr int kDistNumBatches = 2000000;  // phase 1 (add, no cross)
-// Cancel and add-crossing are both tighter distributions than phase 1
-// (stddev/mean ~4-9x smaller - see the panel comparison from an earlier
-// pass), so they get 5x the batches: more raw points for the KDE, and
-// deeper tail exploration for the same distinct-value ceiling.
+// Cancel/crossing are tighter distributions (stddev/mean much smaller),
+// so 5x the batches for more KDE points at the same value ceiling.
 constexpr int kDistNumBatchesHi =
     10000000;  // phase 2 (cancel), phase 3 (add crossing)
 
-// Order ids never get reused (order_book.cpp's curOrderID_ only
-// increments) and size_/trader_/next_ are fixed arrays sized
-// kMaxNumOrders (constants.h, 2000000) - one OrderBook instance cannot
-// outlive that many limit() calls. kDistBatch*kDistNumBatches alone is
-// 9x that, and phase 3 calls limit() twice per sample, so a single book
-// cannot cover a full run. Each phase below rotates to a fresh OrderBook
-// every time it is about to cross kOrdersPerBookMargin allocations - the
-// measurement is per-batch and independent of book history, so a swap
-// between batches changes nothing about what is being measured.
+// Order ids never reused, arrays sized kMaxNumOrders: one book cannot
+// outlive that many limit() calls. Rotate to a fresh book at this margin.
 constexpr int kOrdersPerBookMargin = 1900000;
 
 struct DistStats {
@@ -295,7 +229,7 @@ struct DistStats {
   double p1 = 0, p10 = 0, p25 = 0, p50 = 0, p75 = 0, p90 = 0, p99 = 0, p999 = 0;
 };
 
-DistStats computeStats(std::vector<double> v) {  // by value: sorts its own copy
+DistStats computeStats(std::vector<double> v) {  // by value, sorts own copy
   std::sort(v.begin(), v.end());
   DistStats s;
   s.min = v.front();
@@ -325,9 +259,8 @@ struct HistBin {
   uint64_t count = 0;
 };
 
-// How many distinct values actually occur in [lo, hi]. Caps the bin
-// count so a small achievable-value space (see kDistBatch comment above)
-// can't be over-subdivided into empty bins.
+// Distinct values in [lo, hi], caps bin count so a small achievable-value
+// space isn't over-subdivided into empty bins.
 int countDistinctInRange(const std::vector<double>& v, double lo, double hi) {
   std::vector<double> in;
   in.reserve(v.size());
@@ -343,10 +276,8 @@ int countDistinctInRange(const std::vector<double>& v, double lo, double hi) {
   return distinct;
 }
 
-// "Nice" step (1/2/2.5/5 x 10^k) close to range/targetTicks - the
-// standard chart-axis rounding so tick labels land on round numbers
-// instead of arbitrary fractions of whatever range the data happened to
-// produce.
+// Nice step (1/2/2.5/5 x 10^k) near range/targetTicks so tick labels land
+// on round numbers.
 double niceStep(double range, int targetTicks) {
   if (range <= 0) return 1.0;
   const double rough = range / static_cast<double>(targetTicks);
@@ -367,10 +298,8 @@ double niceStep(double range, int targetTicks) {
   return step * mag;
 }
 
-// Linear histogram over [lo, hi], both already nice-rounded outward from
-// real percentiles by the caller. Samples outside on either side are
-// counted (not smeared into the edge bins) so the plotted range stays
-// about the real bulk and nothing is silently dropped.
+// Linear histogram over [lo, hi]. Out-of-range samples counted in
+// below/above, not smeared into edge bins.
 std::vector<HistBin> buildHistogram(const std::vector<double>& v,
                                     int nbins,
                                     double lo,
@@ -408,11 +337,7 @@ std::string fmt2(double v) {
   return buf;
 }
 
-// Percent formatter that stays in fixed-point (never switches to
-// "3.33e-06%" scientific notation) and drops trailing zeros - gridlines
-// are always exact 1/2/5 x 10^k values, so "10.00%"/"5.00%"/"0.500%"
-// carry no information their zeros didn't already give away; "10%"/"5%"/
-// "0.5%" is the same number with less noise.
+// Fixed-point percent, never scientific notation, trailing zeros trimmed.
 std::string fmtFreqPct(double pct) {
   char buf[32];
   const int decimals =
@@ -426,11 +351,8 @@ std::string fmtFreqPct(double pct) {
   return s + "%";
 }
 
-// Small break-glyph (two parallel diagonal ticks) sitting just below the
-// x-axis at the clipped edge, with its count label on its own row below
-// the "ns/order" title - both are vertically clear of the y-axis
-// frequency labels (which live inside [py, py+ph]) and of the panel
-// title, instead of floating at the top where they collided with both.
+// Break glyph at a clipped axis edge, label placed clear of y-axis
+// labels and panel title.
 void writeBreakMark(FILE* f,
                     double x,
                     double axisY,
@@ -461,10 +383,8 @@ void writeBreakMark(FILE* f,
           label.c_str());
 }
 
-// One panel: filled step-histogram over a nice-rounded [p1, p99] range,
-// nice 1/2/5-per-decade frequency y-axis, and p50/p90/p99 markers. All
-// geometry (pixel coordinates) is computed here from the real bin
-// counts, not placed by hand afterward.
+// One panel: step-histogram over [p1, p99], log frequency y-axis,
+// p50/p90/p99 markers. All geometry computed from real bin counts.
 void writeDistPanel(FILE* f,
                     const char* title,
                     const std::vector<HistBin>& bins,
@@ -510,12 +430,8 @@ void writeDistPanel(FILE* f,
           px,
           py + ph);
 
-  // Log y-axis on frequency (count/total), gridlines at nice 1/2/5 x 10^k
-  // values (the standard log-axis convention) instead of raw count
-  // decades - "16.67%, 1.67%, 0.167%" reads as noise, "10%, 1%, 0.1%"
-  // doesn't. Range is capped to kMaxDecadeSpan decades below the top so
-  // one bin with a single stray hit can't stretch the axis across 6+
-  // decades and crush every real bin into the top few pixels.
+  // Log y-axis, gridlines at nice 1/2/5 x 10^k values. Capped to
+  // kMaxDecadeSpan decades so one stray hit can't crush the real bins.
   constexpr int kMaxDecadeSpan = 3;
   const double topFreq = (static_cast<double>(maxCount) * 1.25) / total;
   const double topExp = std::ceil(std::log10(topFreq));
@@ -567,24 +483,16 @@ void writeDistPanel(FILE* f,
   path += "L " + fmt2(xOf(bins.back().hi)) + " " + fmt2(py + ph) + " Z";
   fprintf(f, "<path class=\"hist-area\" d=\"%s\"/>\n", path.c_str());
 
-  // Gaussian KDE overlay, binned: each histogram bin is treated as a
-  // weighted point mass at its center (bandwidth is picked large enough
-  // relative to bin width that this approximation is accurate), summed
-  // over ~200 evaluation points. Bandwidth is Silverman's rule over the
-  // in-range sample count - more raw batches means a narrower, more
-  // resolved bandwidth, which is why this is only worth drawing for the
-  // phases with enough samples (see kDistNumBatchesHi).
+  // Gaussian KDE, each bin treated as a weighted point mass, Silverman's
+  // rule bandwidth. Only worth drawing for phases with enough samples.
   if (withKde) {
     const uint64_t nInRange = static_cast<uint64_t>(total) - below - above;
     if (nInRange > 1) {
       const double bw = std::max(
           1.06 * stats.stddev * std::pow(static_cast<double>(nInRange), -0.2),
           (hi - lo) / static_cast<double>(bins.size()));
-      // kdeCount(x) = binWidth/(bw*sqrt(2*pi)) * sum_i count_i * exp(-0.5*z_i^2)
-      // is the expected bin count a smooth density would produce at x -
-      // directly comparable to the histogram's own bar heights, with the
-      // 1/n from the density and the *n back from "expected count" having
-      // already cancelled (no separate n term needed here).
+      // kdeCount(x) = binWidth/(bw*sqrt(2pi)) * sum count_i * exp(-0.5*z_i^2).
+      // Comparable to histogram bar heights, 1/n and *n already cancel.
       const double norm = (bins.front().hi - bins.front().lo) /
                           (bw * std::sqrt(2.0 * 3.14159265358979323846));
       constexpr int kKdePoints = 220;
@@ -607,9 +515,8 @@ void writeDistPanel(FILE* f,
     }
   }
 
-  // x-axis ticks: one per bin-width-aligned nice step (buildHistogram's
-  // caller picks bin width as a sub-multiple of this same step), so tick
-  // marks and bin edges coincide instead of crossing at arbitrary points.
+  // x-axis ticks at the same nice step bin width is a sub-multiple of, so
+  // ticks and bin edges coincide.
   const double xStep = niceStep(hi - lo, 7);
   for (double v = lo; v <= hi + xStep * 1e-6; v += xStep) {
     const double x = xOf(v);
@@ -633,9 +540,8 @@ void writeDistPanel(FILE* f,
           px + pw / 2,
           py + ph + 30);
 
-  // Percentile markers: p50/p90/p99 only - p1/p99 already set the plot
-  // range itself, and p10/p99.9 were redundant with p50/p90 and the
-  // break-mark annotation respectively.
+  // p50/p90/p99 only: p1/p99 already set the plot range, p10/p99.9 were
+  // redundant with p50/p90 and the break mark.
   struct Pctl {
     double v;
     const char* label;
@@ -659,10 +565,8 @@ void writeDistPanel(FILE* f,
             p.label);
   }
 
-  // The plot deliberately clips at [p1, p99] (see kDistBatch/buildHistogram
-  // comments) - real samples exist on both sides, they just are not what
-  // this range is drawn to resolve. Mark both cuts with a break glyph
-  // instead of letting the axis just stop with no explanation.
+  // Plot clips at [p1, p99]. Real samples exist outside it, mark both
+  // cuts with a break glyph instead of an unexplained axis stop.
   if (below > 0) {
     writeBreakMark(f,
                    px,
@@ -685,9 +589,7 @@ void writeDistPanel(FILE* f,
 void writeDistSvg(const char* path,
                   const char* titles[3],
                   const std::vector<double> perOrderNs[3]) {
-  // One file per phase (was one file, 3 stacked panels) - each phase is
-  // an independent measurement, so nothing is lost splitting them, and a
-  // reader who only cares about one operation isn't handed the other two.
+  // One file per phase: each is an independent measurement.
   static const char* kSlugs[3] = {"add_no_cross", "cancel", "add_crossing"};
   const std::string basePath(path);
   const size_t dot = basePath.find_last_of('.');
@@ -706,13 +608,10 @@ void writeDistSvg(const char* path,
 
     const DistStats stats = computeStats(perOrderNs[i]);
     const int numBatches = i == 0 ? kDistNumBatches : kDistNumBatchesHi;
-    const bool withKde = true;  // all 3 phases now, for consistency
+    const bool withKde = true;
 
-    // Plot range is [p1, p99] (not [min, p999]): 98% of the mass, nice-
-    // rounded outward so bin edges land on tick marks. min/p99.9 are
-    // order statistics that drift outward as sample count grows, which
-    // is exactly why they made bad plot bounds - see the writeDistPanel
-    // comment. Both tails are still counted (below/above) and marked.
+    // [p1, p99], not [min, p999]: min/p99.9 drift outward as sample count
+    // grows, bad plot bounds. Both tails still counted and marked.
     const double xStep = niceStep(stats.p99 - stats.p1, 7);
     const double lo = std::floor(stats.p1 / xStep) * xStep;
     const double hi = std::ceil(stats.p99 / xStep) * xStep;
@@ -781,8 +680,7 @@ void writeDistSvg(const char* path,
     fclose(f);
     fprintf(stderr, "wrote %s\n", outPath.c_str());
 
-    // Distribution text moved out of the SVG (readme copy, not a chart
-    // element) - printed here instead of drawn.
+    // Text moved out of the SVG, printed here instead of drawn.
     printf(
         "%s: %d batches x %d orders/batch, %d distinct sums in [p1,p99], %d "
         "bins\n"
@@ -832,7 +730,6 @@ int main(int argc, char** argv) {
   const double ns_per_tick = calibrateTscNsPerTick();
   const double timerOverheadNs = measureTimerOverheadNs(ns_per_tick, 50000);
 
-  // Phase 1: add, resting, no cross. Depth capped, see header comment.
   Result addNoCross{"add (no cross)", {}, 0};
   {
     auto book = std::make_unique<OB::OrderBook>();
@@ -859,8 +756,6 @@ int main(int argc, char** argv) {
     }
   }
 
-  // Phase 2: cancel. Fresh book, insert kSamples resting orders (untimed),
-  // then cancel each one (timed).
   Result cancelOp{"cancel", {}, 0};
   {
     auto book = std::make_unique<OB::OrderBook>();
@@ -878,9 +773,6 @@ int main(int argc, char** argv) {
     }
   }
 
-  // Phase 3: add, crossing, exactly 1 match. Resting ask setup is
-  // untimed; only the crossing bid is timed. Book stays near-empty,
-  // same depth regime as phase 1 now that phase 1 is capped.
   Result addCross{"add (1 match)", {}, 0};
   {
     auto book = std::make_unique<OB::OrderBook>();
@@ -923,16 +815,9 @@ int main(int argc, char** argv) {
   if (distSvgPath) {
     std::vector<double> perOrderNs[3];
 
-    // Phase 1, batched. Earlier version kept resting depth capped at
-    // kRestingDepthCap via a bulk untimed trim (~600 cancel() calls)
-    // immediately before every timed batch. That trim-then-insert code
-    // path switch right at the timing boundary is a plausible extra
-    // noise source (icache/branch-predictor transition) that phase 3
-    // does not have - phase 3's untimed setup is the same limit() path
-    // as its timed region, not a switch from cancel() back to limit().
-    // No per-batch trim here: the book rotation below (needed anyway for
-    // the id budget) is the only depth reset, so a batch's insert cost
-    // is never preceded by an unrelated cancel burst.
+    // No per-batch depth trim: an earlier version's trim-then-insert
+    // switch right at the timing boundary was an extra noise source.
+    // Book rotation below is the only depth reset now.
     {
       perOrderNs[0].reserve(kDistNumBatches);
       const int batchesPerBook = kOrdersPerBookMargin / kDistBatch;
@@ -954,8 +839,7 @@ int main(int argc, char** argv) {
       }
     }
 
-    // Phase 2, batched: pre-insert one book-epoch's worth of ids (untimed),
-    // then cancel them in batches; rotate to a fresh book each epoch.
+    // Pre-insert one epoch's ids untimed, cancel in batches, rotate books.
     {
       perOrderNs[1].reserve(kDistNumBatchesHi);
       const int batchesPerBook = kOrdersPerBookMargin / kDistBatch;
@@ -980,9 +864,7 @@ int main(int argc, char** argv) {
       }
     }
 
-    // Phase 3, batched: kDistBatch resting asks (untimed), then kDistBatch
-    // crossing bids timed as one block. 2 limit() calls per sample, so this
-    // is the tightest rotation budget of the 3 phases.
+    // 2 limit() calls per sample here, tightest rotation budget of the 3.
     {
       perOrderNs[2].reserve(kDistNumBatchesHi);
       const int batchesPerBook = kOrdersPerBookMargin / (2 * kDistBatch);
@@ -1000,10 +882,7 @@ int main(int argc, char** argv) {
           for (int k = 0; k < kDistBatch; ++k)
             book->limit(makeOrder(1, 100, 10));
           if (done == 0 && getenv("RAW_BATCH_SEQ")) {
-            // Diagnostic: per-call ticks within one batch, to see if the
-            // fast/slow split is iid-random or patterned. Reintroduces
-            // per-call lfence overhead, so this is not used for the real
-            // measurement - only to inspect the sequence shape.
+            // Diagnostic only: reintroduces per-call lfence overhead.
             for (int k = 0; k < kDistBatch; ++k) {
               const uint64_t s0 = rdtsc_now();
               book->limit(makeOrder(0, 100, 10));
@@ -1021,10 +900,7 @@ int main(int argc, char** argv) {
           const double val =
               static_cast<double>(t1 - t0) * ns_per_tick / kDistBatch;
           perOrderNs[2].push_back(val);
-          // Diagnostic: does batch cost correlate with position since the
-          // last book rotation (epochPos==0 is the first timed batch after
-          // a fresh OrderBook + warm-up)? Investigating a secondary,
-          // suspiciously narrow cluster near p90 in the real distribution.
+          // Diagnostic: batch cost vs position since last book rotation.
           if (getenv("EPOCH_DUMP")) fprintf(stderr, "%d %.4f\n", epochPos, val);
         }
       }

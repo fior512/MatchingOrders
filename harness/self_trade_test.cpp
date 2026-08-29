@@ -1,8 +1,5 @@
-// Correctness check for OrderBook::setSelfTradeCheck() (engine/order_book.h).
-// Not routed through engine.h's required API (limit()/cancel()/init()):
-// the hook is this repo's own extension, not part of the QuantCup
-// contract, so it's exercised directly against OB::OrderBook the same way
-// sharding/bench.cpp and liquidity_bench.cpp already do.
+// Tests OrderBook::setSelfTradeCheck(), this repo's own extension, not the QuantCup contract.
+// So it goes straight at OB::OrderBook instead of engine.h's limit/cancel/init API.
 
 #include <cstdio>
 #include <cstring>
@@ -58,9 +55,7 @@ int main() {
       "correctness\n----------------------------------\n");
   int failures = 0;
 
-  // Part 1: hook disabled (default) - same trader crosses normally. This
-  // is the existing behavior every test.cpp/bench_*/score.cpp case
-  // depends on; must stay unchanged.
+  // Hook disabled: same trader crosses normally, existing behavior all other tests depend on.
   {
     auto bookPtr = std::make_unique<OB::OrderBook>();
     OB::OrderBook& book = *bookPtr;
@@ -72,7 +67,7 @@ int main() {
                        gExecCount == 2);
   }
 
-  // Part 2: hook enabled - same trader must NOT cross.
+  // Hook enabled: same trader must not cross.
   {
     auto bookPtr = std::make_unique<OB::OrderBook>();
     OB::OrderBook& book = *bookPtr;
@@ -83,10 +78,8 @@ int main() {
     book.limit(makeOrder("AAA ", 1, 100, 10));  // crossing ask, same trader
     failures += !check("hook enabled: same-trader cross produces 0 execs",
                        gExecCount == 0);
-    // The self-trade-cancelled bid never filled, so the incoming ask
-    // itself now rests (nothing left to match against at this level).
-    // A 3rd order from a DIFFERENT trader, crossing at the same price,
-    // should fill against that resting ask normally.
+    // Self-trade-cancelled bid never filled, so the ask now rests.
+    // A different trader crossing at the same price should still fill against it.
     gExecCount = 0;
     book.limit(
         makeOrder("BBB ", 0, 100, 10));  // crossing bid, different trader BBB
@@ -95,7 +88,7 @@ int main() {
         gExecCount == 2);
   }
 
-  // Part 3: hook enabled - different traders still cross normally.
+  // Hook enabled: different traders still cross normally.
   {
     auto bookPtr = std::make_unique<OB::OrderBook>();
     OB::OrderBook& book = *bookPtr;
@@ -110,9 +103,7 @@ int main() {
                gExecCount == 2);
   }
 
-  // Part 4: hook enabled - self-trade candidate skipped, order still
-  // fills against the NEXT resting order in the FIFO from a different
-  // trader at the same price.
+  // Hook enabled: self-trade candidate skipped, fills against next FIFO entry instead.
   {
     auto bookPtr = std::make_unique<OB::OrderBook>();
     OB::OrderBook& book = *bookPtr;
@@ -126,9 +117,8 @@ int main() {
         "hook enabled: skips self-trade, fills against next FIFO entry (2 "
         "execs)",
         gExecCount == 2);
-    // executeTrade() reports the buy side first: gExecs[0] is the resting
-    // bid's own report, must be BBB (the 2nd, non-self FIFO entry), not
-    // AAA (the 1st entry, cancelled by self-trade prevention).
+    // executeTrade() reports buy side first: gExecs[0] must be BBB, not the
+    // self-trade-cancelled AAA entry.
     failures +=
         !check("hook enabled: fill is against BBB, not AAA",
                gExecCount >= 1 &&

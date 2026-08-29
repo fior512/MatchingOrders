@@ -14,9 +14,8 @@ namespace wal {
 
 enum class EntryType : uint8_t { kAdd = 0, kCancel = 1 };
 
-// POD, raw-writable: symbolId instead of shard.h's Command::bookId so
-// replay can go through ShardedExchange's public submit()/cancel() (which
-// take symbolId) without needing a bookId->symbolId reverse map.
+// symbolId not shard.h's Command::bookId: replay goes through ShardedExchange's
+// public submit()/cancel() without needing a bookId to symbolId reverse map.
 struct Entry {
   EntryType type;
   uint32_t symbolId;
@@ -30,10 +29,8 @@ class Wal {
  public:
   static constexpr size_t kHeaderBytes = sizeof(uint64_t);
 
-  // preallocateBytes: fixed size for the data region (header is extra),
-  // fallocate'd once at open. No dynamic growth - a run that fills the
-  // log stops accepting new orders rather than silently falling back to
-  // fsync-per-write (see commit()).
+  // No dynamic growth: a full log stops accepting orders rather than
+  // silently falling back to fsync-per-write, see commit().
   bool open(const char* path, size_t preallocateBytes) {
     fd_ = ::open(path, O_RDWR | O_CREAT, 0644);
     if (fd_ < 0) return false;
@@ -66,11 +63,8 @@ class Wal {
     return true;
   }
 
-  // Replays every entry the header says is durable (from a prior run)
-  // into `visit`, called once per entry in log order. Returns false and
-  // stops early if `visit` does (e.g. the gateway's arena-cap check
-  // refusing a symbol past kMaxNumOrders - see the header comment's known
-  // limitation).
+  // Stops early if `visit` returns false, e.g. gateway's arena-cap check
+  // refusing a symbol past kMaxNumOrders.
   template <typename Visit>
   bool replay(Visit&& visit) {
     if (durableEntries_ == 0) return true;
@@ -94,15 +88,8 @@ class Wal {
 
   bool hasExisting() const { return durableEntries_ > 0; }
 
-  // Group commit: writes the whole staged batch, 1 write() + 1
-  // fdatasync() for the data, then 1 more write()+fdatasync() to publish
-  // the new durable count in the header - 2 syncs per batch, not 2 per
-  // order, so still O(1) regardless of batch size. The header update is
-  // last on purpose: if a crash lands between the data sync and the
-  // header sync, replay sees the OLD count and just doesn't replay this
-  // batch, rather than replaying a batch whose sync may not have landed.
-  // sync=false (QC_WAL_SYNC=0) skips both fdatasyncs - still writes, used
-  // to measure durability's own throughput cost, see PERFORMANCE.md.
+  // Header update last on purpose: if a crash lands between the data sync
+  // and header sync, replay sees the old count and skips this batch instead of replaying a partial one.
   bool commit(const std::vector<Entry>& batch, bool sync) {
     if (batch.empty()) return true;
     const size_t bytes = batch.size() * sizeof(Entry);

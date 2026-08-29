@@ -1,11 +1,8 @@
 #pragma once
 
-/* ITCH-modeled wire encode/decode, shared by bench_ingest.cpp (decode-only
- * cost) and bench_ingest_rx.cpp (syscall/RX amortization). See
- * PERFORMANCE.md's "Ingestion decode cost" section for what this is and
- * is not modeling: field widths match this engine's own types, not real
- * ITCH's wider price/symbol fields.
- */
+/* Synthetic model, not real ITCH: field widths match this engine's own
+   types, not real ITCH's wider price/symbol fields. See PERFORMANCE.md
+   "Ingestion decode cost". */
 
 #include <cstdint>
 #include <cstring>
@@ -20,9 +17,8 @@ constexpr uint8_t kStockDirectory = 'R';
 constexpr uint8_t kAdd = 'A';
 constexpr uint8_t kDelete = 'D';
 
-/* Locate-code registry: locate -> symbol. Fixed-size array indexed
-   directly by locate code, same shape as ITCH implementations use (locates
-   are small dense integers assigned by the venue), not a hash lookup. */
+/* Array indexed directly by locate code, not a hash lookup:
+   locates are small dense integers assigned by the venue. */
 constexpr size_t kMaxLocates = 256;
 
 inline void put_u16(uint8_t* buf, uint16_t v) {
@@ -69,12 +65,9 @@ inline size_t encode_stock_directory(uint8_t* buf,
   return 7;
 }
 
-/* Add Order: type(1) + locate(2) + trader(4) + side(1) + price(2) +
-   size(4) = 14 bytes. Cancel's target orderid rides in raw_feed's
-   t_order.size (see score_feed.h's header comment); the engine's own
-   limit() assigns the real order id sequentially as it processes Adds, so
-   the wire feed doesn't need to invent one - it only needs to echo what
-   score_feed.h already encodes for the matching Delete. */
+/* type(1)+locate(2)+trader(4)+side(1)+price(2)+size(4) = 14 bytes.
+   Cancel's target orderid rides in t_order.size (score_feed.h); no id to
+   invent since limit() assigns it sequentially on Add. */
 inline size_t encode_add(uint8_t* buf, uint16_t locate, const t_order& o) {
   buf[0] = kAdd;
   put_u16(buf + 1, locate);
@@ -85,9 +78,8 @@ inline size_t encode_add(uint8_t* buf, uint16_t locate, const t_order& o) {
   return 14;
 }
 
-/* Delete: type(1) + locate(2) + orderid(4) = 7 bytes. locate is carried
-   for realism (real ITCH Delete messages include it) but unused on decode:
-   the engine's cancel() takes only an order id. */
+/* type(1)+locate(2)+orderid(4) = 7 bytes. locate carried for realism,
+   unused on decode: cancel() takes only an order id. */
 inline size_t encode_delete(uint8_t* buf, uint16_t locate, uint32_t orderid) {
   buf[0] = kDelete;
   put_u16(buf + 1, locate);
@@ -95,10 +87,7 @@ inline size_t encode_delete(uint8_t* buf, uint16_t locate, uint32_t orderid) {
   return 7;
 }
 
-/* Encodes a full raw_feed[]-shaped array into a byte stream: 1 Stock
-   Directory message per newly-seen symbol, then 1 Add or Delete per
-   order, in feed order. Returns the wire bytes; order_offsets[i] is the
-   byte offset of order i's message (skips directory messages). */
+/* order_offsets[i] is order i's byte offset, directory messages excluded. */
 inline std::vector<uint8_t> encode_feed(const t_order* orders,
                                         int n,
                                         std::vector<size_t>* order_offsets) {
@@ -130,8 +119,7 @@ inline std::vector<uint8_t> encode_feed(const t_order* orders,
 struct Decoder {
   Field locate_to_symbol[kMaxLocates];
 
-  /* Returns bytes consumed, 0 for a Stock Directory message (registers a
-     locate, produces no order). */
+  /* Stock Directory produces no order, only registers a locate. */
   size_t decode(const uint8_t* buf, t_order& out) {
     if (buf[0] == kStockDirectory) {
       const uint16_t locate = get_u16(buf + 1);

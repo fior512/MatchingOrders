@@ -1,10 +1,7 @@
 #pragma once
 
-// CPU selection: rank physical cores by IRQ load, hand out quietest first.
-// Pinning to CPU 0 (default IRQ target) or an SMT sibling of a busy IRQ
-// core stalls the thread for free. 1 thread per physical core: SMT
-// siblings share L2/execution units, don't scale independently.
-// Shared by score.cpp and shard.h so "which core is quiet" has 1 impl.
+// Ranks physical cores by IRQ load, hands out quietest first.
+// Avoids CPU 0 (default IRQ target) and SMT siblings, which share L2/execution units.
 
 #ifndef __MACH__
 
@@ -23,16 +20,8 @@
 
 namespace cputopo {
 
-/* CPU-level spin-wait hint (x86 PAUSE), not std::this_thread::yield().
-   yield() is a real syscall (sched_yield()) - measured under
-   gateway.cpp's real TCP load (strace -c): 22-23% of total syscall time,
-   ~400K calls in a 3s run, from shard.h's worker idling between sparse
-   order arrivals (bench_sharded's saturated-replay mode rarely hits this
-   path, since its lane is always full; a live gateway's bursty, sparse
-   traffic hits it constantly). PAUSE stays in userspace - no kernel
-   entry, hyperthread-friendly (signals the sibling thread this core is
-   spin-waiting), the standard idiom lock-free queues (moodycamel, Folly)
-   use for a busy-poll loop instead of yielding every iteration. */
+/* yield() is a real sched_yield() syscall: 22 to 23% of syscall time under gateway.cpp's TCP load.
+   PAUSE stays in userspace and is hyperthread friendly, so use it for the busy poll instead. */
 inline void spin_pause() {
   #if defined(__x86_64__) || defined(__i386__)
   __builtin_ia32_pause();
@@ -41,11 +30,7 @@ inline void spin_pause() {
   #endif
 }
 
-/* Pin the calling thread to one logical cpu. No-op if cpu < 0 (used
-   throughout as the "let the scheduler decide" sentinel when pick_cpus()
-   ran out of quiet cores). Shared by shard.h's worker threads and
-   bench_sharded.cpp's producer threads so pinning logic lives in one
-   place. */
+// cpu < 0 is the "let scheduler decide" sentinel used when pick_cpus() ran out of quiet cores.
 inline void pin_this_thread(int cpu) {
   if (cpu < 0) return;
   cpu_set_t set;
@@ -54,11 +39,8 @@ inline void pin_this_thread(int cpu) {
   pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
 }
 
-/* Opt-in SCHED_FIFO for the calling thread, priority 50 (mid-range: leaves
-   headroom above and below for anything else that might need FIFO on this
-   box). Gated by QC_RT=1: SCHED_FIFO threads that spin (every shard worker
-   and producer here does) can starve the rest of the box if left on by
-   default, and requires RLIMIT_RTPRIO > 0 (see PERFORMANCE.md item 1). */
+// Gated by QC_RT=1: spinning SCHED_FIFO threads can starve the box if left on by default.
+// Needs RLIMIT_RTPRIO > 0, see PERFORMANCE.md item 1.
 inline void maybe_set_realtime() {
   const char* rt = getenv("QC_RT");
   if (rt == nullptr || atoi(rt) != 1) return;
@@ -150,10 +132,7 @@ inline int pick_cpu(const char* env, int rank) {
   return ranked[idx].second;
 }
 
-/* The `n` quietest distinct physical cores' first logical CPU, in ascending
-   IRQ-load order. Fewer than `n` entries if the box doesn't have that many
-   physical cores (minus the one reserved for CPU 0's core). No env override:
-   used for pinning a whole pool of shard threads, not a single thread. */
+// No env override: for pinning a whole pool of shard threads, not one thread.
 inline std::vector<int> pick_cpus(int n) {
   const auto ranked = ranked_quiet_cores();
   std::vector<int> cpus;

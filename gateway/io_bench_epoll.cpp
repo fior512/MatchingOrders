@@ -1,13 +1,5 @@
-// Minimal order-entry server, epoll, isolating just the network I/O
-// layer's cost. Same wire protocol as gateway.cpp (gateway_wire.h), but
-// no WAL, no risk checks, no matching engine: every New Order gets an
-// immediate Ack with a fake incrementing exchangeOrderId. This is
-// deliberately NOT gateway.cpp's real behavior - the point is comparing
-// epoll vs io_uring (see io_bench_uring.cpp) on an equal, minimal
-// workload, not measuring the real gateway's number again (that's
-// bench_gateway_load.cpp against the real gateway, see PERFORMANCE.md).
-//
-// Drive with the existing gateway/load_bench.cpp client, unmodified:
+// isolates just network I/O cost: no WAL, no risk checks, no matching,
+// every New Order gets a fake Ack. For comparing epoll vs io_uring only.
 //   ./build/io_bench_epoll <port>
 //   ./build/bench_gateway_load <port> <connections> <duration>
 

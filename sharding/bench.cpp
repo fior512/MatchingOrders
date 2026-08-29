@@ -1,23 +1,5 @@
-// Aggregate throughput of ShardedExchange vs shard count and producer count.
-//
-// Each shard replays the same feed (score_feed.h) from a fresh book, so
-// shard count is the only variable between rows. Every replica produces
-// 33774 executions/pass (PERFORMANCE.md diff test: 101322 / 3 replays).
-// Correctness check on every row: total execs == 33774 * numShards * replays.
-//
-// 4 tables:
-//   pipeline, P=1        : 1 producer feeds all shards. Baseline, shows
-//                          the flat ceiling (producer's own enqueue cost
-//                          is the bottleneck, see PERFORMANCE.md).
-//   pipeline, sweep       : P producers, each owns a disjoint shard subset
-//                          (shard.h's fix). N+P held at a fixed core
-//                          budget: shards per producer.
-//   pipeline, per-shard    : inverse. 1 shard, P producers each on their
-//                          own lane (shard.h's multi-lane support) and
-//                          own symbol on that shard: producers per shard.
-//   matching-only         : queue preloaded before start(), timed region
-//                          is pure limit()/cancel(). Answers "do engines
-//                          scale linearly", the core claim behind sharding.
+// Each shard replays the same feed (score_feed.h) from a fresh book: shard count is the only variable.
+// Correctness check every row: total execs == 33774 * numShards * replays.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -65,9 +47,8 @@ std::vector<uint32_t> registerOneSymbolPerShard(OB::ShardedExchange& exch,
   return symbolIds;
 }
 
-// Whole feed to symbol s, then s+1, vs round-robin. Tests whether pipeline
-// cost is fixed-per-order (this wouldn't move it) or destination-switch
-// cost, localBatch_ churn across shards (this would).
+// Whole feed to symbol s then s+1, vs round-robin: isolates destination-switch
+// cost (localBatch_ churn) from fixed per-order cost.
 void feedOncePerDestination(OB::ShardedExchange& exch,
                             const std::vector<uint32_t>& symbolIds,
                             size_t n) {
@@ -96,11 +77,8 @@ void feedOnce(OB::ShardedExchange& exch,
   }
 }
 
-// Whole feed to 1 symbol, submitBatch() on each consecutive run of adds
-// (avg run length 2.01 orders in this feed, max 17, per-order interleaved
-// cancels break every run), cancel() individually per cancel (no batch
-// API for cancels, and grouping across a cancel would submit orders the
-// feed expects processed before that cancel fires).
+// submitBatch() on each consecutive run of adds (avg run 2.01, max 17); cancels
+// go one at a time, no batch API and grouping across one would reorder the feed.
 void feedSymbolBatched(OB::ShardedExchange& exch, uint32_t symbolId, size_t n) {
   size_t i = 0;
   while (i < n) {
@@ -161,8 +139,7 @@ void printPipelineRow(int numShards,
   printf("\n");
 }
 
-// 1 partitioned-producer thread: submits/cancels only mySymbols, replays
-// times. Pins, then spins on go: spawn/affinity cost stays out of timing.
+// Pins then spins on go: spawn/affinity cost stays out of the timed region.
 void runProducer(OB::ShardedExchange& exch,
                  const std::vector<uint32_t>& mySymbols,
                  size_t n,
@@ -184,9 +161,7 @@ void runProducer(OB::ShardedExchange& exch,
   }
 }
 
-// 1 sweep row: numShards matchers, numProducers producers, each owning a
-// contiguous disjoint slice of symbolIds. False on skip: fewer than
-// numShards+numProducers quiet cores available.
+// Returns false if fewer than numShards+numProducers quiet cores are available.
 bool runMultiProducerPipeline(int numShards,
                               int numProducers,
                               size_t n,
@@ -261,10 +236,8 @@ bool runMultiProducerPipeline(int numShards,
   return true;
 }
 
-// 1 row of the producers-per-shard sweep: 1 shard, numProducers lanes,
-// each lane its own symbol/book, each fed by its own pinned producer
-// thread. Inverse of runMultiProducerPipeline: there N shards split P
-// producers, here 1 shard is fed by P producers via P lanes.
+// Inverse of runMultiProducerPipeline: there N shards split P producers,
+// here 1 shard is fed by P producers via P lanes.
 bool runProducersPerShardPipeline(int numProducers,
                                   size_t n,
                                   int replays,
@@ -339,13 +312,8 @@ bool runProducersPerShardPipeline(int numProducers,
 
 enum class FeedMode { kRoundRobin, kPerDestination, kBatched };
 
-// Producer cost in isolation: exch.start() never called, so nothing
-// drains concurrently, this times pure submit()/cancel() enqueue, no
-// cross-core traffic, no matcher competing for the number. Pipeline
-// tables above time producer+matcher+drain together and can't tell
-// which side binds; this is what actually isolates producer throughput.
-// replays capped well under kQueueCapacity/n (~58 for this feed) so
-// publish() never blocks waiting for a consumer that isn't running.
+// exch.start() never called: times pure submit()/cancel() enqueue, no matcher
+// competing. replays stays well under kQueueCapacity/n (~58) so publish() never blocks.
 void runProducerOnly(int replays, FeedMode mode) {
   const size_t n = sizeof(raw_feed) / sizeof(t_order);
   OB::ShardedExchange exch(1);
@@ -359,10 +327,8 @@ void runProducerOnly(int replays, FeedMode mode) {
       feedOncePerDestination(exch, symbolIds, n);
     else
       feedOnce(exch, symbolIds, n);
-    // Must reset between replays, same as every other benchmark here:
-    // without it, orders pile up across replays with no consumer ever
-    // cancelling them out, overflowing OrderBook's fixed-size arena
-    // (no bounds check) and corrupting adjacent heap memory.
+    // Must reset between replays: no consumer draining means orders pile up
+    // and overflow OrderBook's fixed arena (no bounds check), corrupting heap.
     if (r + 1 < replays) {
       for (uint32_t id : symbolIds) exch.resetSymbol(id);
     }
@@ -405,10 +371,7 @@ int main(int argc, char** argv) {
          "M orders/s",
          "ns/order");
   // 40: fits kQueueCapacity, matches matching-only's preload count.
-  // 3 modes, same feed, same replay count: round-robin/per-destination
-  // are submit()/cancel() 1 order at a time; batched groups consecutive
-  // same-symbol adds into submitBatch() calls (avg run length 2.01
-  // orders in this feed, cancels never batched, see feedSymbolBatched).
+  // batched groups consecutive same-symbol adds into submitBatch (see feedSymbolBatched).
   printf("round-robin      ");
   runProducerOnly(40, FeedMode::kRoundRobin);
   printf("per-destination  ");
@@ -478,9 +441,7 @@ int main(int argc, char** argv) {
          "M orders/s",
          "M orders/s/core");
 
-  // Same total_orders every row: replays scaled per-row so rows are
-  // comparable on time_s alone. P capped at N: a producer with 0 shards
-  // does nothing (idle core, not a real config).
+  // Same total_orders every row: replays scaled per row so rows compare on time_s alone.
   const long long targetOrders =
       static_cast<long long>(n) * (maxShards - 1) * sweepReplays;
   for (int numProducers = 1; numProducers <= maxShards / 2; ++numProducers) {

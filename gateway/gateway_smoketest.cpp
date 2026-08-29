@@ -1,13 +1,5 @@
-// Liveness/correctness harness for gateway.cpp (item 10, PERFORMANCE.md
-// TODO). Not a throughput benchmark - bench_pipeline.cpp already owns that
-// number and a real execution() callback invalidates it anyway (see
-// gateway.cpp's header comment). This proves the standing process actually
-// works: connect, submit, cross, get filled, get rejected, cancel, get
-// rejected for cancelling someone else's order, disconnect.
-//
-// Usage: start `gateway <port>` first, then `gateway_smoketest <port>`.
-// Exits 0 and prints PASS on success, exits 1 and prints the first
-// mismatch otherwise.
+// liveness/correctness harness for gateway.cpp, not a throughput benchmark
+// usage: start `gateway <port>` first, then `gateway_smoketest <port>`
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -47,7 +39,7 @@ int connectLoopback(int port) {
   }
   const int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  timeval tv{2, 0};  // 2s: generous, this is a correctness check not a race
+  timeval tv{2, 0};  // generous, correctness check not a race
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   return fd;
 }
@@ -64,9 +56,7 @@ void sendAll(int fd, const uint8_t* buf, size_t len) {
   }
 }
 
-// Blocking, 1 frame at a time: reads the 2-byte length prefix then that
-// many more bytes. Returns {} (empty) on timeout/EOF, which check() below
-// turns into a visible FAIL rather than a hang.
+// returns {} on timeout/EOF, check() turns that into a visible FAIL not a hang
 std::vector<uint8_t> recvFrame(int fd) {
   uint8_t lenBuf[2];
   size_t got = 0;
@@ -184,9 +174,7 @@ int main(int argc, char** argv) {
   f = recvFrame(a);
   check(!f.empty() && f[0] == gw::kAck,
         "session A gets Ack for its own crossing buy (accepted, not filled)");
-  // No execution report should follow: the resting sell was self-trade
-  // cancelled instead of matched. Confirm by sending a real cross from a
-  // different session next and checking it's the one that gets filled.
+  // resting sell was self-trade cancelled, not matched: confirm via a real cross next
   newOrder(b, "GOOG", /*sell*/ 1, 200, 10, /*clientOrderId*/ 2);
   f = recvFrame(b);
   check(!f.empty() && f[0] == gw::kAck,

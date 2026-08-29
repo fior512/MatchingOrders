@@ -4,14 +4,8 @@
 #include <cstdint>
 #include <type_traits>
 
-// Bounded, lock-free single-producer single-consumer (SPSC) ring buffer.
-//
-// Canonical Vyukov design: each slot carries a monotonically increasing
-// sequence number; the producer publishes with a release store, the
-// consumer observes with an acquire load. push() is only ever called by
-// the producer thread, pop() only by the consumer thread.
-//
-// Capacity must be a power of two.
+// Vyukov SPSC ring: per-slot sequence number, producer releases, consumer acquires.
+// push() only from the producer thread, pop() only from the consumer thread.
 template <typename T, uint32_t Capacity = 1024>
 class SpscQueue {
   static_assert((Capacity & (Capacity - 1)) == 0,
@@ -34,7 +28,6 @@ class SpscQueue {
   SpscQueue(const SpscQueue&) = delete;
   SpscQueue& operator=(const SpscQueue&) = delete;
 
-  // Producer side. Returns false when the queue is full.
   bool push(const T& v) {
     const uint64_t pos = producer_pos_.load(std::memory_order_relaxed);
     Slot& slot = buffer_[pos & (Capacity - 1)];
@@ -45,7 +38,6 @@ class SpscQueue {
     return true;
   }
 
-  // Consumer side. Returns false when the queue is empty.
   bool pop(T& v) {
     const uint64_t pos = consumer_pos_.load(std::memory_order_relaxed);
     Slot& slot = buffer_[pos & (Capacity - 1)];
@@ -57,7 +49,6 @@ class SpscQueue {
     return true;
   }
 
-  // Consumer side: number of messages currently waiting to be popped.
   uint64_t size() const {
     return producer_pos_.load(std::memory_order_acquire) -
            consumer_pos_.load(std::memory_order_acquire);
@@ -73,17 +64,8 @@ class SpscQueue {
 };
 
 
-// Batch-transfer SPSC ring buffer, specialized for bulk feed delivery.
-//
-// The producer publishes a whole batch with a single release store; the
-// consumer reads a whole batch with one acquire load and one ack store.
-// There is no per-message atomic traffic, which matters when the producer
-// and consumer run on different cores: per-message seq counters would
-// ping-pong cache lines for every order. This is the standard shape for a
-// market-data feed -> matching engine handoff (fixed-size batches).
-//
-// publish() is only ever called by the producer thread, consume() only by
-// the consumer thread.
+// One release/acquire per batch, not per message: avoids ping-ponging a seq cache line per order.
+// publish() only from the producer thread, consume() only from the consumer thread.
 template <typename T, uint32_t Capacity = 1024>
 class SpscBatchQueue {
   static_assert((Capacity & (Capacity - 1)) == 0,
@@ -96,8 +78,6 @@ class SpscBatchQueue {
   SpscBatchQueue(const SpscBatchQueue&) = delete;
   SpscBatchQueue& operator=(const SpscBatchQueue&) = delete;
 
-  // Producer side: publish the next `n` messages (n <= Capacity).
-  // Returns false if fewer than n slots are free.
   bool publish(const T* src, uint32_t n) {
     const uint64_t pos = producer_pos_.load(std::memory_order_relaxed);
     const uint64_t used = pos - consumer_pos_.load(std::memory_order_acquire);
@@ -108,8 +88,6 @@ class SpscBatchQueue {
     return true;
   }
 
-  // Consumer side: read the next `n` messages.
-  // Returns false if fewer than n messages are available.
   bool consume(T* dst, uint32_t n) {
     const uint64_t pos = consumer_pos_.load(std::memory_order_relaxed);
     if (producer_pos_.load(std::memory_order_acquire) - pos < n)
@@ -120,11 +98,7 @@ class SpscBatchQueue {
     return true;
   }
 
-  // Consumer side, zero-copy: pointer to the next contiguous run of
-  // messages (>= 1), or nullptr if fewer than n are available. `*count`
-  // receives the number of contiguous messages at the pointer (<= n); if it
-  // is < n, the remainder wraps the ring and consume() must be used. The
-  // returned pointer stays valid until the next publish()/consume()/skip().
+  // *count < n means the remainder wraps the ring, caller must fall back to consume().
   const T* peek(uint32_t n, uint32_t* count) {
     const uint64_t pos = consumer_pos_.load(std::memory_order_relaxed);
     if (producer_pos_.load(std::memory_order_acquire) - pos < n) return nullptr;
@@ -134,17 +108,14 @@ class SpscBatchQueue {
     return &buffer_[pos & mask];
   }
 
-  // Consumer side: mark the next `n` messages as consumed (pair with peek).
+  // Pairs with peek().
   void skip(uint32_t n) {
     consumer_pos_.store(consumer_pos_.load(std::memory_order_relaxed) + n,
                         std::memory_order_release);
   }
 
-  // Consumer side: prefetch the batch that starts `n` messages after the
-  // current position (the one the *next* peek will return), while the caller
-  // still processes the current batch. Lines written by the producer are
-  // pulled in ahead of time, hiding the cross-core transfer latency. No-op
-  // when the batch would wrap the ring (the fallback copy path handles it).
+  // Prefetches the next peek's batch while caller processes the current one, hiding
+  // cross-core transfer latency. No-op if it would wrap the ring.
   void prefetch_ahead(uint32_t n, uint32_t lookahead) const {
     const uint64_t pos = consumer_pos_.load(std::memory_order_relaxed);
     const uint64_t mask = Capacity - 1;
@@ -157,7 +128,6 @@ class SpscBatchQueue {
     }
   }
 
-  // Consumer side: number of messages currently waiting to be consumed.
   uint64_t size() const {
     return producer_pos_.load(std::memory_order_acquire) -
            consumer_pos_.load(std::memory_order_acquire);
