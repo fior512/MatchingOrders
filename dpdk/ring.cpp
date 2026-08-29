@@ -1,17 +1,5 @@
-/* DPDK software-path benchmark: net_ring vdev, no real NIC, no network.
- * Answers a different question than bench_dpdk_rx.cpp: what does DPDK's
- * own mbuf/ring/ethdev API cost, isolated from NIC DMA and from this
- * box's flaky home network? A self-looping net_ring port (TX reappears
- * as RX on the same port) stands in for the NIC entirely.
- *
- * Same decode (itch::Decoder, itch_wire.h) and measurement shape as
- * bench_ingest_rx.cpp/bench_dpdk_rx.cpp: fixed warmup, fixed window,
- * ns/order.
- *
- * No EAL args needed on the command line - this binary builds its own
- * (--no-pci --no-huge --in-memory --vdev=net_ring0), all in-process, no
- * hugepage reservation, no root. Just run it: ./bench_dpdk_ring
- */
+/* net_ring vdev, no real NIC: isolates DPDK mbuf/ring/ethdev cost from NIC DMA
+ * and this box's flaky network. No root or hugepages needed. */
 
 #include <rte_debug.h>
 #include <rte_eal.h>
@@ -55,9 +43,7 @@ void setup_port(uint16_t port_id, rte_mempool* pool) {
     rte_exit(EXIT_FAILURE, "port %u start failed\n", port_id);
 }
 
-/* Builds 1 Ethernet frame carrying kMsgsPerFrame Add messages (plus a
-   leading Stock Directory on the very first frame), same wire format
-   itch_wire.h's encode_add/encode_stock_directory produce. */
+// first frame carries a leading Stock Directory msg
 size_t build_frame(uint8_t* buf, bool with_directory, int seq) {
   uint8_t* p = buf;
   std::memset(p, 0, kEthHeaderLen - 2);
@@ -84,12 +70,8 @@ struct Window {
   long long orders = 0;
 };
 
-/* Shared state for the 2 EAL lcore worker threads below. Plain
-   std::thread was tried first and was wildly unstable (200ns/order some
-   runs, 200,000ns/order others) - non-EAL threads calling DPDK's mempool
-   API fall onto a slower/unstable path (no registered per-lcore mempool
-   cache slot). rte_eal_remote_launch fixes it: both threads become real
-   EAL lcores, same as any other DPDK application's worker threads. */
+// must be real EAL lcores: plain std::thread hitting DPDK mempool API
+// has no per-lcore cache slot, 1000x variance (200ns to 200000ns/order)
 struct Shared {
   rte_mempool* pool;
   uint16_t port_id;
@@ -98,11 +80,7 @@ struct Shared {
   Window w;
 };
 
-/* Bursts of kBurstSize, not 1-at-a-time: DPDK's whole cost model assumes
-   amortizing the tx_burst/rx_burst call over many mbufs, same reason
-   real NIC drivers batch descriptor rings. rte_pktmbuf_alloc_bulk pulls
-   kBurstSize mbufs from the pool in 1 call instead of kBurstSize calls,
-   same amortization on the allocator side. */
+// batched: DPDK's cost model assumes amortizing tx/rx_burst over many mbufs
 int producer_fn(void* arg) {
   Shared& s = *static_cast<Shared*>(arg);
   int seq = 0;

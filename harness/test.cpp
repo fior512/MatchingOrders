@@ -5,17 +5,8 @@
 #include "limits.h"
 #include "types.h"
 
-/* Besides crashing, the only way to sense
-   what is happening internally via the
-   required API functions is to submit
-   combinations of orders that trigger
-   execution notifications. Normally the
-   tests would scale up more smoothly
-   but because of the api's opacity,
-   the tests require implementation of
-   multiple bits of base functionality
-   in limit, cancel, and execution to even
-   get to the most basic nontrivial tests. */
+// API only exposes internal state via execution notifications, so even
+// basic tests need several pieces of limit/cancel/execution working already.
 int test_cancel(t_order orders1[],
                 unsigned orders1_len,
                 t_orderid cancels[],
@@ -270,8 +261,6 @@ int assert_execs(t_execution execs[], unsigned execs_len) {
 }
 
 
-/* IN: orders: sequence of orders
-   OUT: points received on test */
 int test(t_order orders[],
          unsigned orders_len,
          t_execution execs[],
@@ -288,8 +277,6 @@ int test(t_order orders[],
 }
 
 
-/* IN: orders: sequence of orders
-   OUT: points received on test */
 int test_cancel(t_order orders1[],
                 unsigned orders1_len,
                 t_orderid cancels[],

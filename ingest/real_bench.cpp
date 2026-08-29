@@ -1,20 +1,14 @@
-// Real-ITCH ground-truth check for item 9 (PERFORMANCE.md TODO): does the
-// engine's narrow t_price/Field types actually survive contact with a real
-// NASDAQ ITCH 5.0 file, and how does decode throughput compare to a
-// verified claim (CppTrader: 24 ns/msg, 41M msg/s, real 283M-message file)?
+// PERFORMANCE.md TODO item 9: does t_price/Field survive a real NASDAQ ITCH
+// 5.0 file, and how does throughput compare to CppTrader (24 ns/msg, 41M
+// msg/s, 283M-msg file)?
 //
-// Input: testdata/itch_sample.bin, a decompressed slice of NASDAQ's own
-// 08300819.NASDAQ_ITCH50.gz (emi.nasdaq.com/ITCH, HTTPS mirror). Not
-// checked into git - multi-hundred-MB binary, regenerate with:
+// testdata/itch_sample.bin not checked into git (multi-hundred-MB), regenerate:
 //   curl -r 0-52428800 -o testdata/itch_sample.gz \
 //     "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/08302019.NASDAQ_ITCH50.gz"
 //   zcat testdata/itch_sample.gz > testdata/itch_sample.bin
 //
-// 2 passes: decode-only throughput (all 14 message types seen in the
-// sample), then a narrowing pass over Add Order messages (A/F) only -
-// real ITCH's 8-byte stock / 4-decimal price onto this engine's 4-char
-// Field / 2-decimal-digit uint16 t_price - counting exactly how much of
-// that narrowing is lossy instead of leaving it as a qualitative note.
+// Pass 1: decode throughput, all types. Pass 2: Add Order (A/F) only,
+// counts how much narrowing to Field/t_price is actually lossy.
 
 #include <chrono>
 #include <cstdint>
@@ -47,9 +41,7 @@ std::vector<uint8_t> read_file(const char* path) {
   return buf;
 }
 
-// Narrows a real 8-byte space-padded stock symbol onto this engine's
-// 4-char Field. Real ITCH symbols are left-justified, space-padded to 8;
-// trailing spaces trimmed before measuring real length.
+// Trims trailing spaces: real ITCH symbols are left-justified, padded to 8.
 int real_symbol_len(const char stock[8]) {
   int len = 8;
   while (len > 0 && stock[len - 1] == ' ') --len;
@@ -67,14 +59,12 @@ int main(int argc, char** argv) {
 
   printf("real ITCH file: %s, %zu bytes\n\n", path, n);
 
-  // === Pass 1: decode-only throughput, every message type in the file ===
   long long counts[256] = {0};
   long long total_frames = 0;
   size_t pos = 0;
   size_t desync_at = static_cast<size_t>(-1);
 
-  // Sink prevents the compiler from proving this loop's result is unused
-  // and deleting it - same DCE risk as bench_ingest.cpp.
+  // Prevents DCE of the loop (compiler could prove result unused).
   volatile uint64_t sink = 0;
 
   const auto t0 = std::chrono::steady_clock::now();
@@ -171,9 +161,8 @@ int main(int argc, char** argv) {
     if (counts[t] > 0) printf("%-6c %10lld\n", static_cast<char>(t), counts[t]);
   }
 
-  // === Pass 2: narrowing check, Add Order (A/F) only ===
-  // Real: 8-byte stock, u32 price with 4 implied decimals (max ~429496.7295).
-  // Engine: 4-char Field, uint16 t_price with 2 implied decimals (max 655.35).
+  // Real: 8-byte stock, u32 price, 4 decimals (max ~429496.7295).
+  // Engine: 4-char Field, uint16 t_price, 2 decimals (max 655.35).
   long long add_total = 0;
   long long symbol_truncates =
       0;  // real symbol >4 chars, engine's Field can't hold it

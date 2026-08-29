@@ -1,8 +1,5 @@
-/* Decode-only benchmark for an ITCH-modeled wire feed, answering
- * PERFORMANCE.md's TODO item 4/5 open question up front: does decode cost
- * dwarf enqueue cost (3.05-4.94 ns/order, see Producer throughput table),
- * before building a real ingestion module. Wire format: itch_wire.h.
- */
+/* Answers PERFORMANCE.md TODO 4/5: does decode cost dwarf enqueue cost
+   (3.05-4.94 ns/order, Producer throughput table)? Wire format: itch_wire.h. */
 
 #include <cstdint>
 #include <cstdio>
@@ -19,10 +16,8 @@ int main() {
   std::vector<size_t> offsets;
   const std::vector<uint8_t> wire = itch::encode_feed(raw_feed, n, &offsets);
 
-  /* Correctness: decode must round-trip every field the engine reads.
-     Replays the whole wire stream once, in order, same as the timed loop
-     will - Stock Directory messages have to be processed for the locate
-     table to be populated before the Adds/Deletes that reference them. */
+  /* Stock Directory msgs must decode first: populates locate table
+     that later Add/Delete decodes depend on. */
   {
     itch::Decoder dec;
     const uint8_t* p = wire.data();
@@ -54,10 +49,8 @@ int main() {
   params.max_repeat = 100000;
   params.min_time_per_inner_ns = 30000;
 
-  /* Timed region: only the Add/Delete decode loop, seeded with a locate
-     table already populated by the (untimed) Stock Directory replay above.
-     Matches how a real feed handler works - directory messages arrive once
-     at session start, not once per replay. */
+  /* Only Add/Delete decode is timed. Locate table seeded once here,
+     matching real feed handlers where directory msgs arrive once per session. */
   itch::Decoder seed;
   {
     const uint8_t* p = wire.data();
@@ -75,12 +68,8 @@ int main() {
         for (int i = 0; i < n; ++i) {
           p += dec.decode(p, out);
         }
-        /* Nothing after the loop reads p/out/dec, so the whole loop is
-           DCE'd without this: an empty lambda still "succeeds", silently
-           reporting 0 ns/order. Clobbering forces every iteration to run:
-           decode()'s byte offset and locate lookup are data-dependent, so
-           the compiler can't compute the final state without executing
-           the loop. */
+        /* Without this the loop is DCE'd (nothing reads p/out/dec after),
+           silently reporting 0 ns/order. */
         asm volatile("" : : "g"(p), "g"(&out), "g"(&dec) : "memory");
       },
       params);

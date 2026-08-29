@@ -1,16 +1,5 @@
-// Same minimal order-entry server as io_bench_epoll.cpp (same wire
-// protocol, no WAL/risk-checks/matching), io_uring instead of epoll.
-// Isolates the network I/O layer's cost, not the whole gateway - see
-// io_bench_epoll.cpp's header comment for why this is a separate,
-// synthetic comparator rather than a change to the real gateway.cpp.
-//
-// Batches every SQE prepped while draining a completion batch into 1
-// io_uring_submit() call at the end of the loop iteration, not 1 syscall
-// per recv/send/accept the way epoll+recv()/send() does. That batching is
-// io_uring's actual value proposition for this workload shape (many small
-// messages, many connections); everything else here is bookkeeping.
-//
-// Drive with the existing gateway/load_bench.cpp client, unmodified:
+// same as io_bench_epoll.cpp, io_uring instead of epoll: 1 io_uring_submit()
+// per loop iteration batches every prepped SQE, not 1 syscall per recv/send/accept.
 //   ./build/io_bench_uring <port>
 //   ./build/bench_gateway_load <port> <connections> <duration>
 
@@ -48,8 +37,8 @@ int unpackFd(uint64_t ud) { return static_cast<int>(ud & 0xffffffffu); }
 struct Session {
   int fd = -1;
   std::vector<uint8_t> recvBuf{std::vector<uint8_t>(kRecvBufSize)};
-  std::vector<uint8_t> parseBuf;  // reassembled frames, spans recv() calls
-  std::vector<uint8_t> sendBuf;   // owns memory until the send SQE completes
+  std::vector<uint8_t> parseBuf;  // spans recv() calls
+  std::vector<uint8_t> sendBuf;   // must live until the send SQE completes
 };
 
 std::unordered_map<int, std::unique_ptr<Session>> gSessions;
@@ -84,7 +73,7 @@ void closeSession(int fd) {
 }
 
 void handleAcceptCompletion(int res) {
-  prepAccept();  // rearm immediately, same as epoll's accept-in-a-loop
+  prepAccept();  // rearm immediately
   if (res < 0) return;
   const int clientFd = res;
   const int one = 1;
@@ -126,11 +115,10 @@ void handleRecvCompletion(int fd, int res) {
                      s.parseBuf.begin() + static_cast<long>(pos));
 
   if (!acks.empty()) {
-    s.sendBuf =
-        std::move(acks);  // owns the memory until the send SQE completes
+    s.sendBuf = std::move(acks);
     prepSend(s);
   }
-  prepRecv(s);  // rearm for the next read regardless
+  prepRecv(s);
 }
 
 void handleSendCompletion(int fd, int res) {
@@ -140,9 +128,7 @@ void handleSendCompletion(int fd, int res) {
     closeSession(fd);
     return;
   }
-  // Partial-write handling intentionally not built: acks here are a few
-  // hundred bytes at most, TCP_NODELAY, no observed partial sends in
-  // testing. A real caller would need to resubmit the remainder.
+  // no partial-write handling: acks are small, TCP_NODELAY, none observed in testing
 }
 
 }  // namespace
@@ -183,8 +169,7 @@ int main(int argc, char** argv) {
     io_uring_cqe* batch[256];
     unsigned count = io_uring_peek_batch_cqe(&gRing, batch, 256);
     if (count == 0) {
-      // wait_cqe above guarantees at least 1 is ready; peek_batch missing
-      // it just means it hasn't been indexed yet, handle it directly.
+      // wait_cqe guarantees 1 ready, peek_batch just hasn't indexed it yet
       batch[0] = cqe;
       count = 1;
     }
@@ -204,9 +189,6 @@ int main(int argc, char** argv) {
     }
     io_uring_cq_advance(&gRing, processed);
 
-    // 1 syscall flushes every SQE prepped while draining this whole
-    // completion batch (rearmed recvs, queued sends, rearmed accept) -
-    // the actual point of this comparator, see the header comment above.
     io_uring_submit(&gRing);
   }
 }

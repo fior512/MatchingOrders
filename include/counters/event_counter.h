@@ -30,7 +30,6 @@ struct event_count {
   event_count(const event_count& other)
       : elapsed(other.elapsed), event_counts(other.event_counts) {}
 
-  // The types of counters (so we can read the getter more easily)
   enum event_counter_types {
     CPU_CYCLES,
     INSTRUCTIONS,
@@ -81,7 +80,7 @@ struct event_count {
 struct event_aggregate {
   bool has_events = false;
   int iterations = 0;
-  int inner_count = 1;  // Number of inner iterations
+  int inner_count = 1;
   event_count total{};
   event_count best{};
   event_count worst{};
@@ -153,7 +152,7 @@ struct event_collector {
       : linux_events(std::vector<int>{
             PERF_COUNT_HW_CPU_CYCLES,
             PERF_COUNT_HW_INSTRUCTIONS,
-            PERF_COUNT_HW_BRANCH_INSTRUCTIONS,  // Retired branch instructions
+            PERF_COUNT_HW_BRANCH_INSTRUCTIONS,
             PERF_COUNT_HW_BRANCH_MISSES,
             PERF_COUNT_HW_CACHE_MISSES,
         }) {}

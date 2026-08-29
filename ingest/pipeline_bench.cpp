@@ -1,29 +1,9 @@
-/* End-to-end pipeline: real loopback UDP -> ITCH-modeled decode -> real
- * matching engine (shard.h), wired together for the first time. Every
- * number before this file was a separate stage measured in isolation
- * (bench_ingest.cpp: decode alone; bench_ingest_rx.cpp: RX+decode, no
- * matching; bench_sharded.cpp: matching, fed from a preloaded/in-memory
- * queue, no real I/O). This answers whether the per-stage numbers predict
- * the wired-together number, or whether there's an interaction cost
- * (shared cache between decode and matching, queue backpressure) that
- * per-stage measurement can't show.
- *
- * Prediction, written down before running (see PERFORMANCE.md): RX is the
- * measured floor at ~12-14 M orders/s (32 msgs/datagram, 0 drops in
- * bench_ingest_rx.cpp). Matching capacity (298-348 M orders/s) and decode
- * capacity (877-901 M orders/s) are both far above that. End-to-end should
- * land close to the RX floor; materially below it would mean a real
- * interaction cost the per-stage numbers missed.
- *
- * Single symbol only (matches raw_feed's own shape): this does NOT test
- * TODO item 3's open question (does submitBatch()'s hand-amortized lookup
- * win once symbolId is decoded at runtime with multiple symbols
- * interleaved) - a decoded symbolId here is still constant across the run
- * in practice, same as the existing per-destination benchmark. Left
- * unanswered, not claimed either way.
- *
- * Separate binary, never touches score.cpp/test.cpp.
- */
+/* Wires stages tested in isolation elsewhere (decode, RX, matching) into
+   one pipeline: checks for interaction cost per-stage numbers can't show.
+   Prediction (PERFORMANCE.md): RX floor ~12-14 M orders/s, matching/decode
+   both far above, so end to end should track RX; materially below means
+   a real interaction cost. Single symbol only: does not test TODO item 3
+   (submitBatch's runtime symbolId lookup with multiple symbols). */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -110,10 +90,7 @@ void pin(std::thread& t, int cpu) {
 #endif
 }
 
-/* Phase 1: correctness, no sockets, no threading. Decodes the encoded feed
-   straight into the real matching engine (1 shard) and checks the
-   execution count against the known constant bench_sharded.cpp also uses.
-   Validates decode->engine wiring independent of any UDP behavior. */
+/* No sockets: isolates decode->engine wiring from UDP behavior. */
 bool run_correctness_check(const std::vector<uint8_t>& wire, int n) {
   const std::vector<int> cpus = cputopo::pick_cpus(1);
   OB::ShardedExchange exch(1, cpus);
@@ -153,17 +130,8 @@ struct RunResult {
   long long orders_submitted = 0;
 };
 
-/* Phase 2: 1 measurement window at a fixed messages-per-packet setting.
-   3 threads, 3 pinned cores: sender (simulates the wire), RX+decode+enqueue
-   (recv -> itch::Decoder -> exch.submit()/cancel(), 1 producer thread, the
-   contract shard.h requires), and the shard's own matching worker
-   (spawned by exch.start()). ns_per_order covers everything from the
-   sender's send() to the order landing in the engine's queue - matching
-   itself happens concurrently on the 3rd core, not included in the
-   timing, same reasoning as bench_sharded.cpp's producer-only table:
-   matching capacity (298-348 M/s) is so far above every other stage here
-   that including or excluding its own compute time doesn't change which
-   stage is the bottleneck. */
+/* 1 producer thread only: shard.h's contract. ns_per_order excludes
+   matching time (3rd core, concurrent, far above bottleneck capacity). */
 RunResult run_one(const std::vector<uint8_t>& wire,
                   const std::vector<size_t>& offsets,
                   int n,
@@ -195,8 +163,7 @@ RunResult run_one(const std::vector<uint8_t>& wire,
   std::atomic<bool> measuring{false};
   std::atomic<long long> orders_in_window{0};
 
-  /* Directory handshake: retried past SO_RCVTIMEO, needs to actually
-     arrive (unlike the measured loop below, which tolerates loss). */
+  /* Retried past SO_RCVTIMEO: unlike the measured loop, loss here isn't ok. */
   itch::Decoder dec;
   {
     uint8_t buf[2048];
@@ -248,14 +215,8 @@ RunResult run_one(const std::vector<uint8_t>& wire,
         else
           exch.submit(symbolId, out);
         if (measuring.load(std::memory_order_relaxed)) ++local_count;
-        /* Bounds the live order arena (kMaxNumOrders = 101000, see
-           constants.h): without this, a long enough window keeps piling
-           up Adds through the same never-reset book and overflows a
-           fixed-size arena with no bounds check, by design (see
-           order_book.cpp). Resets well under capacity; doesn't need to
-           line up with the sender's own wrap point (drops already break
-           that alignment, see PERFORMANCE.md), it only needs to happen
-           before the arena fills. */
+        /* Without this, a long window overflows the fixed arena
+           (kMaxNumOrders=101000, no bounds check by design). */
         if (++decoded_since_reset == static_cast<size_t>(n)) {
           exch.resetSymbol(symbolId);
           decoded_since_reset = 0;

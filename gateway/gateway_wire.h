@@ -1,15 +1,7 @@
 #pragma once
 
-// Order-entry wire protocol for gateway.cpp, item 10's standing exchange
-// process. Not ITCH: ITCH is exchange->subscriber market data, this is the
-// inbound order-entry side, closer to NASDAQ's OUCH in the real world.
-// Minimal length-prefixed binary frames, big-endian, same style as
-// itch_wire.h's byte helpers but a separate protocol - order entry and
-// market data are different wire formats even on a real exchange.
-//
-// Framing: every frame is [u16 BE length][type byte][payload], length
-// covers type+payload (matches itch_real.h's real-file framing convention,
-// chosen for consistency, not because either exchange requires it here).
+// order-entry wire protocol for gateway.cpp, not ITCH (market data): closer to OUCH
+// framing: [u16 BE length][type byte][payload], length covers type+payload
 
 #include <cstdint>
 #include <cstring>
@@ -68,9 +60,7 @@ inline uint64_t get_u64(const uint8_t* p) {
   return v;
 }
 
-// Inbound: New Order. symbol is 4 bytes, matches this engine's Field
-// exactly - no ITCH-style 8-byte-to-4-char narrowing here, this protocol
-// was designed for this engine, not adapted from a wider one.
+// symbol is 4 bytes, matches Field exactly: no ITCH-style 8-to-4 narrowing
 struct NewOrderMsg {
   char symbol[4];
   uint8_t side;  // 0 = buy, 1 = sell, matches t_side
@@ -99,9 +89,7 @@ inline NewOrderMsg decode_new_order(const uint8_t* body) {
   return m;
 }
 
-// Inbound: Cancel. Targets the exchange-assigned id from a prior Ack, not
-// the client's own clientOrderId - same as every real order-entry protocol,
-// the exchange's id is the only one guaranteed unique across the session.
+// targets the exchange-assigned id from a prior Ack, not clientOrderId
 struct CancelOrderMsg {
   uint64_t exchangeOrderId;
 };
@@ -116,9 +104,7 @@ inline uint64_t decode_cancel_order(const uint8_t* body) {
   return get_u64(body + 1);
 }
 
-// Outbound: Ack. Confirms a New Order was accepted into the book -
-// "accepted", not "matched": matching happens asynchronously afterward,
-// same distinction a real exchange makes.
+// accepted into the book, not matched: matching happens asynchronously after
 struct AckMsg {
   uint32_t clientOrderId;
   uint64_t exchangeOrderId;
@@ -139,7 +125,6 @@ inline AckMsg decode_ack(const uint8_t* body) {
   return m;
 }
 
-// Outbound: Reject.
 struct RejectMsg {
   uint32_t clientOrderId;
   RejectReason reason;
@@ -153,10 +138,7 @@ inline void encode_reject(uint8_t* out, const RejectMsg& m) {
   out[7] = static_cast<uint8_t>(m.reason);
 }
 
-// Outbound: Cancel Ack/Reject. Separate from New Order's Ack/Reject: a
-// cancel request only ever carries the exchange's 64-bit id, no 32-bit
-// clientOrderId to echo, so reusing AckMsg/RejectMsg would mean stuffing a
-// 64-bit id into a 32-bit field.
+// separate from Ack/Reject: cancel carries no clientOrderId, only the 64bit id
 struct CancelAckMsg {
   uint64_t exchangeOrderId;
 };
@@ -179,14 +161,8 @@ inline void encode_cancel_reject(uint8_t* out, const CancelRejectMsg& m) {
   out[11] = static_cast<uint8_t>(m.reason);
 }
 
-// Outbound: Execution report. No order id: OrderBook::executeTrade() (see
-// order_book.cpp) never passes one to execution() - t_execution is t_order,
-// which only carries symbol/trader/side/price/size. A session with more
-// than 1 live order on the same symbol at the same price can't tell which
-// of its own orders a given report belongs to from the wire alone; real
-// order-entry protocols (OUCH included) carry the order token specifically
-// so clients don't have to solve this. Documented here as a real gap, not
-// silently worked around - see PERFORMANCE.md item 10.
+// no order id: t_execution is t_order, carries only symbol/trader/side/price/size.
+// a session with 2+ live orders at the same symbol+price can't tell which one filled.
 struct ExecutionMsg {
   char symbol[4];
   uint8_t side;

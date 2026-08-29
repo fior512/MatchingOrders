@@ -1,14 +1,5 @@
-/* Engine-only benchmark: no SPSC queue, no per-batch clock_gettime.
- *
- * score.cpp measures the consumer-side drain of a lock-free ring buffer plus
- * two clock_gettime() calls per 10 orders. On the current feed that plumbing
- * accounts for ~37% of all branch misses and ~3.8 ns/order of timer overhead,
- * so an engine change can easily be swamped by harness noise.
- *
- * This binary feeds raw_feed straight into limit()/cancel() and wraps a whole
- * replay in counters::bench. It reports cycles, instructions and branch misses
- * *per order*, which is the number to iterate against when optimizing the
- * matching engine itself. score.cpp remains the submission number.
+/* score.cpp's ring+clock_gettime plumbing eats ~37% branch misses, ~3.8ns/order.
+ * This isolates the matching engine so engine changes aren't swamped by harness noise.
  */
 
 #include "bench.h"
@@ -26,8 +17,7 @@ void execution(t_execution exec) { (void)exec; }
 
 int main() {
 #ifndef __MACH__
-  /* Pin away from CPU 0: it services most IRQs on Linux and adds tail
-     latency that has nothing to do with the engine. */
+  /* CPU 0 services most IRQs on Linux, adds tail latency unrelated to engine. */
   cpu_set_t set;
   CPU_ZERO(&set);
   CPU_SET(2, &set);

@@ -1,20 +1,7 @@
 #pragma once
 
-// Symbol-sharded, multi-core matching. N independent OrderBooks, one per
-// physical core, no lock, no shared state. Routing/lifecycle glue only,
-// does not speed up matching itself, just runs N pipelines at once.
-//
-// Topology: N Shard workers, each pinned to 1 physical core, owning 1
-// command queue + 1 OrderBook per symbol assigned to it. Symbol -> shard
-// is fixed at registerSymbol() time.
-//
-// Threading: each shard has 1+ lanes, each lane is its own SPSC queue,
-// exactly 1 producer thread per lane. Multiple producers OK per shard if
-// each owns a distinct lane (addLane()). 2 producers on the same lane
-// corrupts localCounter (plain int, not atomic) and that lane's batch
-// buffer (single-writer). See bench_sharded.cpp for both experiments:
-// N shards / P producers (1 lane/shard, partitioned by shard), and
-// producers-per-shard (1 shard, multiple lanes).
+// N independent OrderBooks, one per physical core, no lock, no shared state.
+// 1 producer thread per lane only: 2 on the same lane corrupts localCounter and the batch buffer.
 
 #include <algorithm>
 #include <atomic>
@@ -30,16 +17,12 @@
 
 namespace OB {
 
-// Which shard is running, set for Shard::run()'s duration. Lets
-// execution() (free fn, shared across every OrderBook) find its shard
-// without shared state. A shared atomic counter instead serializes every
-// shard's trades on 1 cache line, kills the scaling this file exists for.
+// Lets execution() find its shard without shared state: a shared atomic
+// counter would serialize every shard's trades on 1 cache line.
 class Shard;
 inline thread_local Shard* t_currentShard = nullptr;
 
-// order/orderid are mutually exclusive (order valid iff type==Add, orderid
-// iff type==Cancel), union instead of 2 fields: 40 -> 32 bytes, fewer
-// bytes moved per flush()/consume() batch copy (256 Commands/batch).
+// Union instead of 2 fields: 40 to 32 bytes, fewer bytes moved per batch copy.
 struct Command {
   enum Type : uint8_t { Add, Cancel, Reset } type;
   uint32_t bookId;  // index into the owning shard's books_
@@ -49,10 +32,6 @@ struct Command {
   };
 };
 
-// 1 matching pipeline: worker thread pinned to 1 core, owns 1 OrderBook
-// per symbol, drains all its lanes. No shared state with other shards.
-// Lane 0 always exists (the common case: 1 producer, 1 shard). Extra
-// lanes are for the producers-per-shard experiment, see bench_sharded.cpp.
 class Shard {
  public:
   explicit Shard(int cpu) : cpu_(cpu) {}
@@ -64,16 +43,13 @@ class Shard {
     return static_cast<uint32_t>(books_.size() - 1);
   }
 
-  // New inbound lane beyond lane 0, its own SPSC queue, 1 producer.
   // Returns the lane id (1, 2, ...). Not safe once start() has run.
   uint32_t addLane() {
     lanes_.push_back(std::make_unique<Lane>());
     return static_cast<uint32_t>(lanes_.size());
   }
 
-  // Producer side, single writer per lane. Buffers locally, flushes
-  // kBatchSize at a time: per-message SPSC traffic was a measured cost
-  // in score.cpp, this is the same fix generalized to N shards/lanes.
+  // Batches to kBatchSize: per-message SPSC traffic was a measured cost in score.cpp.
   void submitOrder(uint32_t laneId, uint32_t bookId, const t_order& order) {
     Lane& lane = laneOf(laneId);
     lane.batch[lane.count++] = Command{Command::Add, bookId, order};
@@ -99,7 +75,6 @@ class Shard {
     if (lane.count == kBatchSize) flush(laneId);
   }
 
-  // Producer side: push whatever's buffered on 1 lane, even partial.
   // No-op if empty. drain()/stop() need this for the last partial batch.
   void flush(uint32_t laneId) {
     Lane& lane = laneOf(laneId);
@@ -135,16 +110,8 @@ class Shard {
     worker_ = std::thread([this] { run(); });
   }
 
-  // Drains every lane's queued commands, then stops the worker.
-  //
-  // running_ must be a release store here, acquire-loaded in run(): it's
-  // the only synchronization between "everything's been flush()'d" and
-  // run()'s termination check. Root-caused via TODO 18: relaxed/relaxed
-  // let run() observe running_==false before a lane's just-flushed
-  // commands were visible to it - real data loss (processed_ short of
-  // pushed by exactly 1 shard's last partial batch), not a timing
-  // flake. sched_yield()'s syscall boundary (a full fence) was masking
-  // this; cputopo::spin_pause() (plain PAUSE, no fence) exposed it.
+  // running_ must be release/acquire, not relaxed: TODO 18 found relaxed lets
+  // run() observe running_==false before the last flush() is visible, dropping commands.
   void stop() {
     flush(0);
     for (uint32_t i = 1; i <= lanes_.size(); ++i) flush(i);
@@ -154,9 +121,8 @@ class Shard {
 
  private:
   static constexpr uint32_t kBatchSize = 256;
-  // Holds tens of replays of the ~36K-order feed queued at once, for
-  // matching-only benchmark mode (preload before start). Tens of MB per
-  // lane, fine for a few. Shrink for many more or tight memory.
+  // Sized for tens of replays preloaded before start() (matching-only mode).
+  // Tens of MB per lane: shrink if memory tight or lane count grows.
   static constexpr uint32_t kQueueCapacity = 1u << 21;
 
   struct alignas(64) Lane {
@@ -200,14 +166,8 @@ class Shard {
 #endif
     t_currentShard = this;
     Command buf[kBatchSize];
-    // stopping latches true the iteration running_'s acquire-load first
-    // observes false. That load synchronizes-with stop()'s release-store,
-    // so this loop's *next* drain pass (sequenced-after the acquire) is
-    // guaranteed to see every command flush()'d before stop() was called
-    // - even ones the drain earlier in *this* iteration (sequenced-before
-    // the acquire) might have missed. Without this extra pass, a
-    // relaxed/relaxed running_ (or breaking immediately on stopping) can
-    // exit with commands still unprocessed: root-caused via TODO 18.
+    // Extra drain pass after observing running_==false (TODO 18): without it,
+    // commands flush()'d just before stop() can exit unprocessed.
     bool stopping = false;
     for (;;) {
       bool any = drainLane(default_, buf);
@@ -238,11 +198,8 @@ class Shard {
 // Owns the shard pool, routes symbols to shards.
 class ShardedExchange {
  public:
-  // alignas(64): unpadded, 4 SymbolRoutes share a cache line and
-  // submit() writes localCounter every order. Multiple producers on
-  // adjacent shard ids ping-pong that line per order, killing partitioned
-  // throughput. 1 symbol, 1 line. Measured: this padding alone is most of
-  // the partitioned-producer win, see PERFORMANCE.md.
+  // alignas(64): unpadded, adjacent SymbolRoutes share a line and submit()'s
+  // localCounter write makes producers ping-pong it. Most of the partitioned-producer win, see PERFORMANCE.md.
   struct alignas(64) SymbolRoute {
     Shard* shard;
     uint32_t bookId;
@@ -250,10 +207,8 @@ class ShardedExchange {
     uint32_t localCounter;
   };
 
-  // cpus, if given, is used verbatim as shard[i]'s pinned cpu (size >=
-  // numShards). Lets a caller needing cores for its own producer threads
-  // (bench_sharded.cpp) pick the whole budget once instead of 2 separate
-  // pick_cpus() reads that could overlap.
+  // cpus, if given, used verbatim as shard[i]'s pin: lets a caller needing cores
+  // for its own producer threads pick the whole budget once, avoiding overlapping pick_cpus() reads.
   explicit ShardedExchange(int numShards, const std::vector<int>& cpus = {}) {
     std::vector<int> picked;
     const std::vector<int>* use = &cpus;
@@ -277,15 +232,9 @@ class ShardedExchange {
     return registerSymbolOnShard(symbol, hashSymbol(symbol) % shards_.size());
   }
 
-  // Explicit shard placement instead of hash. hashSymbol() % numShards
-  // can collide 2 symbols onto 1 shard, correctness is fine but that
-  // shard's queue then sees a multiple of expected volume. Matters for
-  // matching-only benchmark mode: preload-before-drain can overflow
-  // kQueueCapacity on a collision and spin forever in flush(). A
-  // production caller with real volume estimates wants this too.
-  // laneId: which of shardId's lanes this symbol's producer uses (0 =
-  // default). Caller must have already called addLaneToShard() that many
-  // times if laneId > 0.
+  // Explicit placement instead of hash: a hash collision can overflow
+  // kQueueCapacity in matching-only mode's preload-before-drain and spin forever in flush().
+  // laneId > 0 requires addLaneToShard() called that many times first.
   uint32_t registerSymbolOnShard(const Field& symbol,
                                  uint32_t shardId,
                                  uint32_t laneId = 0) {
@@ -296,18 +245,8 @@ class ShardedExchange {
     return static_cast<uint32_t>(route_.size() - 1);
   }
 
-  // Places symbols by estimated relative order volume ("weight" - a real
-  // venue has this from historical volume, avg orders/day, whatever a
-  // caller already tracks) instead of registerSymbol()'s hash. Hash
-  // routing is liquidity-blind: 2 high-volume symbols can land on the
-  // same shard by chance (that shard now does ~2x the work, still 1
-  // core), while 2 near-idle symbols land on separate shards (2 cores
-  // mostly idle-polling). LPT (Longest Processing Time first): sort by
-  // weight descending, place each symbol on whichever shard currently
-  // holds the least total weight. Classic bin-balancing bound: worst
-  // case <= 4/3 * optimal, 1 O(n log n) pass - this doesn't need a
-  // solver, just don't let 2 heavy symbols collide. Returns symbolIds in
-  // the same order as `symbols`. Not safe once start() has run.
+  // LPT: sort by weight descending, place each on the lightest shard.
+  // Hash routing is liquidity blind and can collide heavy symbols onto 1 shard.
   std::vector<uint32_t> registerSymbolsWeighted(
       const std::vector<Field>& symbols, const std::vector<double>& weights) {
     const size_t n = symbols.size();
@@ -330,10 +269,7 @@ class ShardedExchange {
     return symbolIds;
   }
 
-  // New inbound lane on 1 shard, for the producers-per-shard experiment
-  // (multiple producer threads feeding 1 shard, each its own lane, each
-  // owning a disjoint symbol subset on that shard). Not safe once
-  // start() has run.
+  // Not safe once start() has run.
   uint32_t addLaneToShard(uint32_t shardId) {
     return shards_[shardId]->addLane();
   }
@@ -355,10 +291,7 @@ class ShardedExchange {
     return pack(r.bookId, localId);
   }
 
-  // N orders, 1 symbol, 1 SymbolRoute lookup instead of N. outIds may be
-  // null: skips filling it, for callers that don't need synchronous ids
-  // (pack() is free under LTO when unused per-call, but the caller still
-  // pays for N stack slots plus N stores to fill an array nobody reads).
+  // 1 SymbolRoute lookup for N orders. outIds null skips filling an array nobody reads.
   void submitBatch(uint32_t symbolId,
                    const t_order* orders,
                    uint32_t count,

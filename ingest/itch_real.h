@@ -1,18 +1,12 @@
 #pragma once
 
-// Real NASDAQ ITCH 5.0 decoder, byte layouts verified against a genuine
-// exchange file (testdata/itch_sample.gz, 08302019 session, NASDAQ's own
-// emi.nasdaq.com/ITCH archive): every message type's summed field widths
-// matched the file's own length prefix exactly on a 4.37M-message pass,
-// not just recalled from the spec PDF. Separate from itch_wire.h, which is
-// intentionally narrower/synthetic and was never meant to be byte-exact
-// (see PERFORMANCE.md's ingestion sections). This header exists to check
-// that narrower model against ground truth, not to replace it.
+// Layouts verified against real NASDAQ ITCH 5.0 file (testdata/itch_sample.gz):
+// field widths matched length prefix exactly over 4.37M messages.
+// itch_wire.h is a narrower synthetic model, not byte-exact; this checks it
+// against ground truth.
 //
-// File framing (NASDAQ's distributed binary format, not the MoldUDP64
-// wire framing real feed handlers see): each message is a 2-byte
-// big-endian length prefix followed by that many bytes, first byte of
-// which is the 1-character type tag.
+// Framing: 2-byte big-endian length prefix, then body starting with
+// 1-char type tag (NASDAQ file format, not MoldUDP64 wire framing).
 
 #include <cstdint>
 #include <cstring>
@@ -38,8 +32,6 @@ inline uint64_t get_u64(const uint8_t* p) {
   return v;
 }
 
-// Fields every message shares (locate/tracking/timestamp), factored out so
-// the per-type structs below only add what's actually new.
 struct Header {
   uint16_t stock_locate;
   uint16_t tracking_number;
@@ -50,9 +42,8 @@ inline Header decode_header(const uint8_t* body) {
   return Header{get_u16(body + 1), get_u16(body + 3), get_u48(body + 5)};
 }
 
-// Add Order, both variants (A: no MPID, 36 bytes; F: with MPID, 40 bytes).
-// Real price: u32, 4 implied decimal digits (e.g. 1234500 = $123.4500).
-// Real stock: 8-byte space-padded ASCII, vs this engine's 4-char Field.
+// A: no MPID, 36 bytes. F: with MPID, 40 bytes.
+// price_x10000: u32, 4 implied decimals (1234500 = $123.4500).
 struct AddOrder {
   Header h;
   uint64_t order_ref;
@@ -168,12 +159,9 @@ inline StockDirectory decode_directory(const uint8_t* body) {
   return m;
 }
 
-// Fixed body length (including the 1-byte type tag) per message type,
-// verified against the real file: every instance of a type in the 4.37M
-// message sample matched this exact length, none varied. A length seen
-// on the wire that doesn't match its type's entry here means either a
-// corrupt stream or a type this table doesn't know - both are treated as
-// desync, not silently skipped, by the caller in bench_itch_real.cpp.
+// Verified fixed per type over 4.37M real messages, none varied.
+// Mismatch means desync (corrupt stream or unknown type); caller in
+// bench_itch_real.cpp treats it as fatal, not skippable.
 inline int expected_len(char type) {
   switch (type) {
     case 'S':

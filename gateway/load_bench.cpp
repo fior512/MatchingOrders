@@ -1,29 +1,13 @@
-// Sustained-load client for gateway.cpp - the harness item 10/14 didn't
-// have: gateway_smoketest.cpp is a fixed 8-step correctness sequence, not
-// a throughput measurement. This drives N real TCP connections against a
-// running gateway at max rate for a fixed duration and reports
-// accepted/rejected/filled counts, orders/s, and New Order -> Ack latency
-// percentiles (p50/p90/p99/p99.9/p99.99, same convention as score.cpp) -
-// throughput alone hides tail latency, which is what actually matters for
-// a real order-entry path under load.
-//
-// Usage: start `gateway <port> <walpath>` first, then
+// sustained-load client for gateway.cpp: N TCP connections at max rate,
+// reports accepted/rejected/filled, orders/s, New Order -> Ack latency percentiles.
 //   bench_gateway_load <port> [numConnections] [durationSec]
 //
-// Per connection: 1 writer thread sending New Orders, 1 reader thread
-// draining responses and tallying by type. Alternating buy/sell at a
-// fixed price per connection keeps net resting exposure near 0
-// (position-limit check never trips) and crosses immediately (so most
-// orders generate a real execution report, not just an Ack).
+// per connection: alternating buy/sell at a fixed price keeps net exposure
+// ~0 (position limit never trips) and crosses immediately.
 //
-// Windowed, not fire-and-forget: the writer caps in-flight orders
-// (sent-minus-acked) at kWindow per connection. An earlier unwindowed
-// version sent 1.9M frames in 10s against ~44K acks/s of actual gateway
-// capacity - the backlog that built up made the gateway unresponsive to
-// SIGINT for 10+ seconds after the client disconnected (see
-// PERFORMANCE.md's live-benchmark section). A real load generator paces
-// itself; this one now does too, so the number it reports reflects
-// steady-state throughput, not an unbounded queue racing the gateway.
+// windowed, not fire-and-forget: caps in-flight orders at kWindow per
+// connection. an unwindowed version once queued 1.9M frames against ~44K
+// acks/s capacity, leaving the gateway unresponsive to SIGINT for 10+s.
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -58,9 +42,7 @@ std::atomic<long long> gRejects{0};
 std::atomic<long long> gExecutions{0};
 std::atomic<long long> gCancelAcks{0};
 
-// New Order -> Ack latency, all connections pooled. Each connection
-// appends only its own thread-local samples, 1 lock per connection at
-// join time, not per order - the hot send/recv path stays lock-free.
+// 1 lock per connection at join time, not per order: hot send/recv path stays lock-free
 std::mutex gLatencyMutex;
 std::vector<int64_t> gLatenciesNs;
 
@@ -81,13 +63,8 @@ int connectLoopback(int port) {
 
 using Clock = std::chrono::steady_clock;
 
-// sendTs[clientOrderId % kWindow]: safe to reuse a slot without locking.
-// Acks for 1 connection arrive FIFO (the gateway stages/commits/acks a
-// session's own commands in the order it read them off that session's
-// TCP stream), and the writer never has more than kWindow orders
-// in-flight, so order N's slot can only be reused for order N+kWindow
-// once inFlight has room again - which given FIFO acking means order N
-// itself has already been acked and its slot already read.
+// slot reuse safe without locking: acks arrive FIFO and writer never
+// exceeds kWindow in-flight, so order N is acked before N+kWindow reuses its slot
 void writerThread(int fd,
                   int connIdx,
                   std::atomic<int>* inFlight,
@@ -180,8 +157,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < numConnections; ++i) fds.push_back(connectLoopback(port));
 
   std::vector<std::atomic<int>> inFlight(static_cast<size_t>(numConnections));
-  // 1 ring per connection, kWindow slots: sized for the in-flight cap,
-  // see writerThread's comment on why reuse without locking is safe.
+  // kWindow slots per connection, sized for the in-flight cap, see writerThread
   std::vector<std::vector<Clock::time_point>> sendTs(
       static_cast<size_t>(numConnections),
       std::vector<Clock::time_point>(kWindow));
@@ -227,9 +203,7 @@ int main(int argc, char** argv) {
            100.0 * static_cast<double>(acks) / static_cast<double>(sent));
   }
 
-  // New Order -> Ack latency, real round trip through the whole wired
-  // pipeline: TCP recv, decode, risk checks, WAL commit+fsync, submit,
-  // match, ack encode, TCP send. Same percentile set as score.cpp.
+  // real round trip: TCP recv, decode, risk checks, WAL commit+fsync, submit, match, ack, TCP send
   if (!gLatenciesNs.empty()) {
     std::sort(gLatenciesNs.begin(), gLatenciesNs.end());
     const size_t n = gLatenciesNs.size();

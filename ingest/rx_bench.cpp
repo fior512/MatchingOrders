@@ -1,25 +1,9 @@
-/* Syscall/RX amortization benchmark: sweeps messages-per-datagram over a
- * real loopback UDP socket. Reports ns/order for send() + kernel delivery
- * + recv() + decode, combined - not recv/decode alone: on Linux, loopback
- * UDP delivery runs synchronously inside the sender's send() syscall, so
- * the two sides aren't separable with plain sockets. Answers item 5's
- * actual open question ("does kernel-bypass RX matter here") with a
- * number instead of an assumption - decode alone (see bench_ingest.cpp,
- * ~1.1 ns/order) never touches a syscall, so it cannot show this cost.
- * This benchmark measures how that combined cost spreads as
- * messages-per-datagram grows.
- *
- * Separate binary, loopback only, never touches score.cpp/test.cpp: I/O
- * anywhere near the measured region there would break the upstream 80.53
- * score comparison (see PERFORMANCE.md).
- *
- * Shape: 1 producer thread sends the encoded feed continuously over UDP,
- * wrapping around at the end; 1 consumer thread recv()s and decodes,
- * counting orders over a fixed measurement window per messages-per-packet
- * setting. Pipelined, not preloaded-then-drained: preloading would need a
- * socket receive buffer sized for a whole feed pass, well past what an
- * unprivileged process can raise SO_RCVBUF to.
- */
+/* ns/order = send()+kernel delivery+recv()+decode combined: loopback UDP
+   delivery runs synchronously inside send(), so the sides aren't separable.
+   Pipelined not preloaded: preloading needs SO_RCVBUF sized for a whole
+   feed pass, past what an unprivileged process can raise it to.
+   Separate binary, never touches score.cpp/test.cpp: I/O near the
+   measured region would break the upstream score comparison. */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -61,11 +45,8 @@ void pin(std::thread& t, int cpu) {
 #endif
 }
 
-/* System-wide UDP receive-buffer-drop counter (RcvbufErrors), not
-   per-socket: Linux doesn't expose a per-socket drop count without
-   SO_RXQ_OVFL cmsg plumbing. Fine here since nothing else on this box
-   generates meaningful UDP traffic during a run; a shared box would need
-   the per-socket path instead. */
+/* System-wide, not per-socket: Linux needs SO_RXQ_OVFL cmsg for that.
+   Fine here, nothing else on the box generates UDP traffic during a run. */
 long long udp_rcvbuf_errors() {
   FILE* f = fopen("/proc/net/snmp", "r");
   if (!f) return -1;
@@ -106,11 +87,6 @@ struct RunResult {
   long long drops = -1;
 };
 
-/* Runs 1 measurement window at a fixed messages-per-packet setting.
-   ns_per_order covers loopback UDP send() + kernel delivery + recv() +
-   decode together, not recv()/decode alone: on Linux, loopback UDP
-   delivery runs synchronously in the sender's send() syscall, so the two
-   sides aren't separable with plain sockets. */
 RunResult run_one(const std::vector<uint8_t>& wire,
                   const std::vector<size_t>& offsets,
                   int n,
@@ -131,9 +107,8 @@ RunResult run_one(const std::vector<uint8_t>& wire,
   const int want_rcvbuf = 1 << 20;
   setsockopt(rx, SOL_SOCKET, SO_RCVBUF, &want_rcvbuf, sizeof(want_rcvbuf));
 
-  /* recv() times out instead of blocking forever: without this, the
-     consumer can be parked in recv() with no packet coming after `stop`
-     is set (producer already exited, nothing left to wake it). */
+  /* Without this, consumer parks in recv() forever after stop is set
+     with nothing left to wake it. */
   timeval tv{0, 20000};  // 20ms
   setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
@@ -141,11 +116,9 @@ RunResult run_one(const std::vector<uint8_t>& wire,
   std::atomic<bool> measuring{false};
   std::atomic<long long> orders_in_window{0};
 
-  /* Directory prefix sent once, synchronously, before either loop starts:
-     seeds the receiver's locate table. Loopback preserves send order on a
-     single flow in practice; noted as an assumption, not a protocol
-     guarantee. Retries past SO_RCVTIMEO timeouts: this handshake, unlike
-     the measured loop below, needs the packet to actually arrive. */
+  /* Seeds locate table before either loop starts. Assumes loopback
+     preserves send order on a single flow, not a protocol guarantee.
+     Retries past SO_RCVTIMEO: unlike the measured loop, must arrive. */
   {
     uint8_t buf[2048];
     ssize_t got = -1;
@@ -200,9 +173,8 @@ RunResult run_one(const std::vector<uint8_t>& wire,
   const auto t1 = std::chrono::steady_clock::now();
   stop.store(true, std::memory_order_relaxed);
 
-  /* Both threads exit within 1 SO_RCVTIMEO interval of `stop`: producer
-     checks it between sends (always progresses); consumer's recv() times
-     out every 20ms even with nothing left arriving. */
+  /* Both exit within 1 SO_RCVTIMEO of stop: producer checks between
+     sends, consumer's recv() times out every 20ms regardless. */
   producer.join();
   consumer.join();
 

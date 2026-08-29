@@ -1,13 +1,5 @@
-// Does weighted (LPT) symbol placement beat hash placement under skewed
-// per-symbol volume? registerSymbol() (hash) is liquidity-blind: 2
-// high-volume symbols can collide onto 1 shard by chance. See shard.h's
-// registerSymbolsWeighted().
-//
-// 2 parts:
-//   A. Monte Carlo, no threads: load-imbalance ratio (max shard weight /
-//      ideal average) for hash vs LPT, many random skewed weight sets.
-//   B. 1 concrete live run: real ShardedExchange, real submit()/drain(),
-//      wall-clock time to drain a skewed feed, hash vs LPT placement.
+// registerSymbol() hash placement is liquidity blind: 2 high volume symbols
+// can collide onto 1 shard by chance. See shard.h's registerSymbolsWeighted().
 
 #include <algorithm>
 #include <chrono>
@@ -20,9 +12,8 @@
 #include "shard.h"
 #include "types.h"
 
-// Per-shard counter (shard.h's t_currentShard), same as sharding/bench.cpp.
-// Not used by this bench's own measurements (wall-clock only), but
-// order_book.cpp calls it on every fill - must be defined to link.
+// Unused by this bench's wall clock measurements, but order_book.cpp
+// calls it on every fill: must be defined to link.
 void execution(t_execution) {
   if (OB::t_currentShard != nullptr) OB::t_currentShard->recordExecution();
 }
@@ -30,9 +21,8 @@ void execution(t_execution) {
 
 namespace {
 
-// Same FNV-1a formula as ShardedExchange::hashSymbol() (private there) -
-// duplicated here only to compute the imbalance stat for part A without
-// spinning up real shards per trial.
+// Same FNV-1a formula as ShardedExchange::hashSymbol() (private): duplicated
+// to compute the imbalance stat without spinning up real shards per trial.
 uint32_t hashSymbol(const Field& symbol) {
   uint32_t h = 2166136261u;
   for (char c : symbol) {
@@ -105,10 +95,8 @@ int main() {
     for (int numSymbols : {10, 20, 40}) {
       double hashSum = 0.0, hashWorst = 0.0, lptSum = 0.0, lptWorst = 0.0;
       for (int t = 0; t < trials; ++t) {
-        // Skewed weights: a real venue's per-symbol volume is heavy-tailed
-        // (a handful of liquid names dominate). Zipf-ish: weight ~ 1/rank,
-        // ranks shuffled onto random symbol names so hash placement can't
-        // "know" which name is hot.
+        // Zipf-ish weight ~ 1/rank, mimics heavy tailed venue volume; ranks
+        // shuffled onto random names so hash placement cannot know which is hot.
         std::vector<Field> symbols(static_cast<size_t>(numSymbols));
         std::vector<double> weights(static_cast<size_t>(numSymbols));
         std::vector<int> ids(static_cast<size_t>(numSymbols));
@@ -142,15 +130,10 @@ int main() {
   printf(
       "\n=== B. 1 concrete live run: real submit()/drain(), skewed feed ===\n");
   const int numShards = 6;
-  const int numHot = 4;    // heavy symbols
-  const int numCold = 16;  // near-idle symbols
-  // Sized with margin: every symbol on 1 shard shares that shard's 1
-  // default-lane queue (capacity 2^21, see shard.h), not a queue each -
-  // 2 hot symbols colliding on 1 shard (hash's worst case here) plus
-  // however many cold symbols land there too must still fit, since this
-  // preloads before start() and nothing drains until the timed region
-  // begins. Large enough that real matching-engine time (~3 ns/order,
-  // not this box's thread-startup noise) dominates the measurement.
+  const int numHot = 4;
+  const int numCold = 16;
+  // Symbols on 1 shard share that shard's 1 default lane queue (2^21, see
+  // shard.h): must fit worst case colliding hot+cold load since nothing drains until start().
   const int hotOrders = 500000;
   const int coldOrders = 5000;
 
@@ -182,13 +165,8 @@ int main() {
     order.side = 0;
     order.size = 100;
 
-    // Preload every symbol's orders BEFORE start(): submitOrder() only
-    // pushes into the lane's SPSC queue, doesn't need a running consumer.
-    // Isolates the parallel drain phase (what placement actually affects)
-    // from a single producer thread's own enqueue cost (what dominated -
-    // and hid the effect - when start() ran first: matches this repo's
-    // own earlier finding that a lone producer's enqueue cost is the P=1
-    // ceiling, see "Partitioned producers" section above).
+    // Preload before start(): isolates the parallel drain phase (what placement
+    // affects) from producer enqueue cost, which dominates and hides the effect otherwise.
     for (size_t i = 0; i < symbols.size(); ++i) {
       const int count = static_cast<int>(weights[i]);
       for (int k = 0; k < count; ++k) {

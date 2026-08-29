@@ -1,17 +1,7 @@
-// Same minimal order-entry server as io_bench_uring.cpp, multishot
-// accept + multishot recv instead of single-shot. 1 armed accept and 1
-// armed recv per connection produce many completions each, no rearm SQE
-// between them - the real "edge of the library" step named as remaining
-// headroom after the single-shot version tied or lost to epoll. See
-// PERFORMANCE.md's io_uring section.
-//
-// Multishot recv needs kernel-provided buffers (a buf_ring): the app
-// can't supply 1 buffer per op up front since it doesn't know how many
-// completions 1 armed recv will produce. Each completion carries a
-// buffer id (cqe flags >> IORING_CQE_BUFFER_SHIFT); the app must return
-// the buffer to the ring after reading it, or the pool runs dry.
-//
-// Drive with the existing gateway/load_bench.cpp client, unmodified:
+// same as io_bench_uring.cpp, multishot accept + recv: 1 armed op produces
+// many completions with no rearm SQE between them.
+// multishot recv needs kernel-provided buffers (buf_ring): app must return
+// each buffer to the ring after reading, or the pool runs dry.
 //   ./build/io_bench_uring_multishot <port>
 //   ./build/bench_gateway_load <port> <connections> <duration>
 
@@ -50,13 +40,9 @@ int unpackFd(uint64_t ud) { return static_cast<int>(ud & 0xffffffffu); }
 
 struct Session {
   int fd = -1;
-  std::vector<uint8_t> parseBuf;  // reassembled frames, spans recv() calls
-  // Queue, not a single buffer: multishot recv can produce several
-  // completions for the same fd within 1 batch, each wanting to send an
-  // ack, before the previous send SQE has completed. A single overwritable
-  // buffer here was the actual bug (use-after-free on the in-flight send's
-  // pointer once the next recv reassigned it) - caught via debug logging,
-  // not assumed.
+  std::vector<uint8_t> parseBuf;  // spans recv() calls
+  // queue not single buffer: single buffer caused a real use-after-free,
+  // next recv reassigned it while a send SQE was still in flight
   std::vector<std::vector<uint8_t>> sendQueue;
   bool sendInFlight = false;
 };
@@ -72,8 +58,6 @@ uint8_t* bufAt(unsigned bid) {
   return gBufPool.data() + static_cast<size_t>(bid) * kBufSize;
 }
 
-// Hands 1 buffer back to the kernel-visible ring, for reuse by a future
-// multishot recv completion. bufId comes from a just-consumed CQE.
 void returnBuffer(unsigned bufId) {
   io_uring_buf_ring_add(gBufRing,
                         bufAt(bufId),
@@ -92,17 +76,13 @@ void prepMultishotAccept() {
 
 void prepMultishotRecv(int fd) {
   io_uring_sqe* sqe = io_uring_get_sqe(&gRing);
-  // buf/len NULL/0: the kernel supplies the buffer from gBufRing per
-  // completion, not the caller up front - that's the whole point of a
-  // provided-buffer ring under multishot.
+  // buf/len NULL/0: kernel supplies the buffer from gBufRing per completion
   io_uring_prep_recv_multishot(sqe, fd, nullptr, 0, 0);
   sqe->flags |= IOSQE_BUFFER_SELECT;
   sqe->buf_group = kBufGroupId;
   io_uring_sqe_set_data64(sqe, packUserData(Op::kRecv, fd));
 }
 
-// Sends the front of the queue, if nothing is already in flight for this
-// session. Call after pushing new acks and after a send completes.
 void kickSendQueue(Session& s) {
   if (s.sendInFlight || s.sendQueue.empty()) return;
   io_uring_sqe* sqe = io_uring_get_sqe(&gRing);
@@ -119,8 +99,7 @@ void closeSession(int fd) {
   gSessions.erase(it);
 }
 
-// res >= 0: new client fd. IORING_CQE_F_MORE unset means the multishot
-// accept itself terminated (error) and needs a fresh one armed.
+// IORING_CQE_F_MORE unset: multishot accept terminated, needs a fresh one armed
 void handleAcceptCompletion(int res, bool more) {
   if (!more) prepMultishotAccept();
   if (res < 0) return;
@@ -133,10 +112,7 @@ void handleAcceptCompletion(int res, bool more) {
   gSessions.emplace(clientFd, std::move(session));
 }
 
-// res: bytes received (or <= 0 on close/error). bufId/hasBuf: which
-// provided buffer holds the data, if any. more: another completion is
-// coming on this same armed recv without a rearm; if false, this recv
-// multishot has terminated and must be rearmed to keep reading.
+// more == false: this recv multishot terminated, must be rearmed to keep reading
 void handleRecvCompletion(
     int fd, int res, unsigned bufId, bool hasBuf, bool more) {
   auto it = gSessions.find(fd);
@@ -153,7 +129,7 @@ void handleRecvCompletion(
   }
 
   s.parseBuf.insert(s.parseBuf.end(), bufAt(bufId), bufAt(bufId) + res);
-  returnBuffer(bufId);  // data copied out already, buffer free for reuse
+  returnBuffer(bufId);  // already copied out
 
   std::vector<uint8_t> acks;
   size_t pos = 0;
@@ -177,7 +153,7 @@ void handleRecvCompletion(
     s.sendQueue.push_back(std::move(acks));
     kickSendQueue(s);
   }
-  if (!more) prepMultishotRecv(fd);  // this armed recv ran out, rearm
+  if (!more) prepMultishotRecv(fd);
 }
 
 void handleSendCompletion(int fd, int res) {
@@ -188,12 +164,10 @@ void handleSendCompletion(int fd, int res) {
     closeSession(fd);
     return;
   }
-  // Partial-write handling intentionally not built, same as
-  // io_bench_uring.cpp: acks are small, TCP_NODELAY, no partial sends
-  // observed in testing.
+  // no partial-write handling, same as io_bench_uring.cpp
   s.sendInFlight = false;
-  s.sendQueue.erase(s.sendQueue.begin());  // the just-completed front
-  kickSendQueue(s);                        // start the next queued send, if any
+  s.sendQueue.erase(s.sendQueue.begin());
+  kickSendQueue(s);
 }
 
 }  // namespace
