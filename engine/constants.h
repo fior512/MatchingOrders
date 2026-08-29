@@ -5,8 +5,6 @@
 #include <cstddef>
 #include <limits>
 
-#include "types.h"
-
 typedef unsigned short t_price;
 
 namespace OB {
