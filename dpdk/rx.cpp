@@ -19,18 +19,18 @@
  * (EAL args before the binary's own; this binary takes no args of its own)
  */
 
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <chrono>
-
 #include <rte_debug.h>
 #include <rte_eal.h>
 #include <rte_ethdev.h>
 #include <rte_mbuf.h>
 
-#include "types.h"
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
 #include "itch_wire.h"
+#include "types.h"
 
 namespace {
 
@@ -53,8 +53,12 @@ void setup_port(uint16_t port_id, rte_mempool* pool) {
   rte_eth_conf port_conf{};
   if (rte_eth_dev_configure(port_id, 1, 0, &port_conf) < 0)
     rte_exit(EXIT_FAILURE, "port %u configure failed\n", port_id);
-  if (rte_eth_rx_queue_setup(port_id, 0, kNumRxDesc, rte_eth_dev_socket_id(port_id),
-                              nullptr, pool) < 0)
+  if (rte_eth_rx_queue_setup(port_id,
+                             0,
+                             kNumRxDesc,
+                             rte_eth_dev_socket_id(port_id),
+                             nullptr,
+                             pool) < 0)
     rte_exit(EXIT_FAILURE, "port %u RX queue setup failed\n", port_id);
   if (rte_eth_dev_start(port_id) < 0)
     rte_exit(EXIT_FAILURE, "port %u start failed\n", port_id);
@@ -85,15 +89,16 @@ Window drain(uint16_t port_id) {
   Phase phase = Phase::kWaiting;
   const auto wait_deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(kMaxWaitMs);
-  auto next_progress_print =
-      std::chrono::steady_clock::now() + std::chrono::milliseconds(kWaitProgressMs);
+  auto next_progress_print = std::chrono::steady_clock::now() +
+                             std::chrono::milliseconds(kWaitProgressMs);
   std::chrono::steady_clock::time_point phase_until;
 
   for (;;) {
     const auto now = std::chrono::steady_clock::now();
     if (phase == Phase::kWaiting) {
       if (now >= wait_deadline) {
-        fprintf(stderr, "no tagged traffic after %dms, giving up\n", kMaxWaitMs);
+        fprintf(
+            stderr, "no tagged traffic after %dms, giving up\n", kMaxWaitMs);
         return w;
       }
       if (now >= next_progress_print) {
@@ -150,34 +155,50 @@ int main(int argc, char** argv) {
   if (port_id == RTE_MAX_ETHPORTS)
     rte_exit(EXIT_FAILURE, "no DPDK-bound port found - pass -a <pci addr>\n");
 
-  rte_mempool* pool = rte_pktmbuf_pool_create(
-      "bench_dpdk_rx_pool", 8192, 256, 0, RTE_MBUF_DEFAULT_BUF_SIZE,
-      rte_eth_dev_socket_id(port_id));
+  rte_mempool* pool = rte_pktmbuf_pool_create("bench_dpdk_rx_pool",
+                                              8192,
+                                              256,
+                                              0,
+                                              RTE_MBUF_DEFAULT_BUF_SIZE,
+                                              rte_eth_dev_socket_id(port_id));
   if (!pool) rte_exit(EXIT_FAILURE, "mbuf pool create failed\n");
 
   setup_port(port_id, pool);
 
   rte_ether_addr mac{};
   rte_eth_macaddr_get(port_id, &mac);
-  printf("DPDK RX bench: port %u, MAC %02x:%02x:%02x:%02x:%02x:%02x\n", port_id,
-         mac.addr_bytes[0], mac.addr_bytes[1], mac.addr_bytes[2],
-         mac.addr_bytes[3], mac.addr_bytes[4], mac.addr_bytes[5]);
-  printf("EtherType filter: 0x%04x. Waiting up to %dms for first tagged frame,\n"
-         "then %dms warmup, then measuring %dms - start the sender any time.\n",
-         kItchEtherType, kMaxWaitMs, kWarmupMs, kMeasureMs);
-  printf("Needs an external sender on this L2 segment - see PERFORMANCE.md.\n\n");
+  printf("DPDK RX bench: port %u, MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+         port_id,
+         mac.addr_bytes[0],
+         mac.addr_bytes[1],
+         mac.addr_bytes[2],
+         mac.addr_bytes[3],
+         mac.addr_bytes[4],
+         mac.addr_bytes[5]);
+  printf(
+      "EtherType filter: 0x%04x. Waiting up to %dms for first tagged frame,\n"
+      "then %dms warmup, then measuring %dms - start the sender any time.\n",
+      kItchEtherType,
+      kMaxWaitMs,
+      kWarmupMs,
+      kMeasureMs);
+  printf(
+      "Needs an external sender on this L2 segment - see PERFORMANCE.md.\n\n");
 
   const Window w = drain(port_id);
 
   printf("itch-tagged frames: %lld, other frames seen (ignored): %lld\n",
-         w.itch_frames, w.other_frames);
+         w.itch_frames,
+         w.other_frames);
   if (w.orders == 0) {
-    printf("orders decoded: 0 - no traffic received. Run the sender and retry.\n");
+    printf(
+        "orders decoded: 0 - no traffic received. Run the sender and retry.\n");
   } else {
     const double elapsed_ns = static_cast<double>(kMeasureMs) * 1e6;
     const double ns_per_order = elapsed_ns / static_cast<double>(w.orders);
     printf("orders decoded: %lld over %dms\n", w.orders, kMeasureMs);
-    printf("%.1f ns/order, %.2f M orders/s\n", ns_per_order,
+    printf("%.1f ns/order, %.2f M orders/s\n",
+           ns_per_order,
            1000.0 / ns_per_order);
   }
 

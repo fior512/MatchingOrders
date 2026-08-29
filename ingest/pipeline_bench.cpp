@@ -25,21 +25,22 @@
  * Separate binary, never touches score.cpp/test.cpp.
  */
 
-#include <algorithm>
 #include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <netinet/in.h>
-#include <pthread.h>
-#include <sched.h>
-#include <sys/socket.h>
-#include <sys/time.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include "cpu_topology.h"
@@ -53,6 +54,7 @@
 void execution(t_execution) {
   if (OB::t_currentShard != nullptr) OB::t_currentShard->recordExecution();
 }
+
 
 namespace {
 
@@ -84,7 +86,10 @@ long long udp_rcvbuf_errors() {
       have_header = true;
     } else {
       while ((tok = strtok_r(nullptr, " \t\n", &saveptr)) != nullptr) {
-        if (col == rcvbuf_col) { result = atoll(tok); break; }
+        if (col == rcvbuf_col) {
+          result = atoll(tok);
+          break;
+        }
         ++col;
       }
     }
@@ -100,7 +105,8 @@ void pin(std::thread& t, int cpu) {
   CPU_SET(cpu, &set);
   pthread_setaffinity_np(t.native_handle(), sizeof(set), &set);
 #else
-  (void)t; (void)cpu;
+  (void)t;
+  (void)cpu;
 #endif
 }
 
@@ -122,17 +128,22 @@ bool run_correctness_check(const std::vector<uint8_t>& wire, int n) {
     const bool is_directory = (p[0] == itch::kStockDirectory);
     p += dec.decode(p, out);
     if (is_directory) continue;
-    if (out.price == 0) exch.cancel(symbolId, out.size);
-    else exch.submit(symbolId, out);
+    if (out.price == 0)
+      exch.cancel(symbolId, out.size);
+    else
+      exch.submit(symbolId, out);
   }
   exch.drain();
 
   const uint64_t got = exch.totalExecutions();
   exch.stop();
 
-  printf("correctness: %d orders decoded through real engine, %llu "
-         "executions (expected %lld)\n",
-         n, static_cast<unsigned long long>(got), kExecsPerReplay);
+  printf(
+      "correctness: %d orders decoded through real engine, %llu "
+      "executions (expected %lld)\n",
+      n,
+      static_cast<unsigned long long>(got),
+      kExecsPerReplay);
   return got == static_cast<uint64_t>(kExecsPerReplay);
 }
 
@@ -154,8 +165,10 @@ struct RunResult {
    that including or excluding its own compute time doesn't change which
    stage is the bottleneck. */
 RunResult run_one(const std::vector<uint8_t>& wire,
-                   const std::vector<size_t>& offsets, int n,
-                   int messages_per_packet, const std::vector<int>& cpus) {
+                  const std::vector<size_t>& offsets,
+                  int n,
+                  int messages_per_packet,
+                  const std::vector<int>& cpus) {
   OB::ShardedExchange exch(1, {cpus[0]});
   const uint32_t symbolId = exch.registerSymbolOnShard(makeSymbol(), 0);
   exch.start();
@@ -209,9 +222,10 @@ RunResult run_one(const std::vector<uint8_t>& wire,
     size_t i = 0;
     while (!stop.load(std::memory_order_relaxed)) {
       const size_t j = std::min(static_cast<size_t>(n),
-                                 i + static_cast<size_t>(messages_per_packet));
+                                i + static_cast<size_t>(messages_per_packet));
       const size_t start = offsets[i];
-      const size_t end = (j < static_cast<size_t>(n)) ? offsets[j] : wire.size();
+      const size_t end =
+          (j < static_cast<size_t>(n)) ? offsets[j] : wire.size();
       send(tx, wire.data() + start, end - start, 0);
       i = (j >= static_cast<size_t>(n)) ? 0 : j;
     }
@@ -229,8 +243,10 @@ RunResult run_one(const std::vector<uint8_t>& wire,
       while (p < end) {
         t_order out;
         p += dec.decode(p, out);
-        if (out.price == 0) exch.cancel(symbolId, out.size);
-        else exch.submit(symbolId, out);
+        if (out.price == 0)
+          exch.cancel(symbolId, out.size);
+        else
+          exch.submit(symbolId, out);
         if (measuring.load(std::memory_order_relaxed)) ++local_count;
         /* Bounds the live order arena (kMaxNumOrders = 101000, see
            constants.h): without this, a long enough window keeps piling
@@ -273,7 +289,8 @@ RunResult run_one(const std::vector<uint8_t>& wire,
       std::chrono::duration<double, std::nano>(t1 - t0).count();
   const long long orders = orders_in_window.load();
   RunResult result;
-  result.ns_per_order = orders > 0 ? elapsed_ns / static_cast<double>(orders) : -1.0;
+  result.ns_per_order =
+      orders > 0 ? elapsed_ns / static_cast<double>(orders) : -1.0;
   result.drops = (drops_before >= 0 && drops_after >= 0)
                      ? (drops_after - drops_before)
                      : -1;
@@ -282,6 +299,7 @@ RunResult run_one(const std::vector<uint8_t>& wire,
 }
 
 }  // namespace
+
 
 int main() {
   const int n = sizeof(raw_feed) / sizeof(t_order);
@@ -295,9 +313,14 @@ int main() {
 
   printf("=== Phase 2: end-to-end throughput (real loopback UDP) ===\n");
   const std::vector<int> cpus = cputopo::pick_cpus(3);
-  printf("shard cpu %d, sender cpu %d, rx+decode+enqueue cpu %d\n", cpus[0],
-         cpus[1], cpus[2]);
-  printf("%-18s %12s %12s %12s\n", "msgs/packet", "ns/order", "M orders/s",
+  printf("shard cpu %d, sender cpu %d, rx+decode+enqueue cpu %d\n",
+         cpus[0],
+         cpus[1],
+         cpus[2]);
+  printf("%-18s %12s %12s %12s\n",
+         "msgs/packet",
+         "ns/order",
+         "M orders/s",
          "drops(sum)");
   for (int step : {1, 8, 32, 128, 512}) {
     double best = -1.0;
@@ -310,8 +333,10 @@ int main() {
       if (res.ns_per_order <= 0) continue;
       if (best < 0 || res.ns_per_order < best) best = res.ns_per_order;
       sum += res.ns_per_order;
-      if (res.drops >= 0) drops_total += res.drops;
-      else drops_known = false;
+      if (res.drops >= 0)
+        drops_total += res.drops;
+      else
+        drops_known = false;
       ++ok_runs;
     }
     if (ok_runs == 0) {
@@ -320,10 +345,16 @@ int main() {
     }
     const double mean = sum / ok_runs;
     char drops_str[32];
-    if (drops_known) snprintf(drops_str, sizeof(drops_str), "%lld", drops_total);
-    else snprintf(drops_str, sizeof(drops_str), "n/a");
-    printf("%-18d %12.1f %12.2f %12s   (best %.1f ns/order)\n", step, mean,
-           1000.0 / mean, drops_str, best);
+    if (drops_known)
+      snprintf(drops_str, sizeof(drops_str), "%lld", drops_total);
+    else
+      snprintf(drops_str, sizeof(drops_str), "n/a");
+    printf("%-18d %12.1f %12.2f %12s   (best %.1f ns/order)\n",
+           step,
+           mean,
+           1000.0 / mean,
+           drops_str,
+           best);
   }
   return 0;
 }

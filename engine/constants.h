@@ -1,10 +1,11 @@
 #pragma once
 
-#include "types.h"
-
 #include <stdint.h>
-#include <limits>
+
 #include <cstddef>
+#include <limits>
+
+#include "types.h"
 
 // Define it here.
 typedef unsigned short t_price;
@@ -40,4 +41,4 @@ constexpr uint32_t kMaxLiveOrders = std::numeric_limits<t_price>::max();
 constexpr size_t kMaxTouchedLevels = kMaxNumOrders;
 
 constexpr size_t kFieldLength = 4;
-}
+}  // namespace OB

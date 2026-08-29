@@ -1,9 +1,10 @@
 #pragma once
 
-#include "limits.h"
-#include "constants.h"
 #include <array>
 #include <cstdint>
+
+#include "constants.h"
+#include "limits.h"
 /* Order Id */
 
 typedef std::array<char, OB::kFieldLength> Field;

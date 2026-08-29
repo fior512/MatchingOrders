@@ -49,7 +49,8 @@ class SpscQueue {
   bool pop(T& v) {
     const uint64_t pos = consumer_pos_.load(std::memory_order_relaxed);
     Slot& slot = buffer_[pos & (Capacity - 1)];
-    if (slot.seq.load(std::memory_order_acquire) != pos + 1) return false;  // empty
+    if (slot.seq.load(std::memory_order_acquire) != pos + 1)
+      return false;  // empty
     v = slot.value;
     slot.seq.store(pos + Capacity, std::memory_order_release);
     consumer_pos_.store(pos + 1, std::memory_order_relaxed);
@@ -70,6 +71,7 @@ class SpscQueue {
   alignas(64) std::atomic<uint64_t> consumer_pos_{0};
   alignas(64) Slot buffer_[Capacity];
 };
+
 
 // Batch-transfer SPSC ring buffer, specialized for bulk feed delivery.
 //
@@ -110,7 +112,8 @@ class SpscBatchQueue {
   // Returns false if fewer than n messages are available.
   bool consume(T* dst, uint32_t n) {
     const uint64_t pos = consumer_pos_.load(std::memory_order_relaxed);
-    if (producer_pos_.load(std::memory_order_acquire) - pos < n) return false;  // empty
+    if (producer_pos_.load(std::memory_order_acquire) - pos < n)
+      return false;  // empty
     const uint64_t mask = Capacity - 1;
     for (uint32_t i = 0; i < n; ++i) dst[i] = buffer_[(pos + i) & mask];
     consumer_pos_.store(pos + n, std::memory_order_release);  // ack
@@ -133,9 +136,8 @@ class SpscBatchQueue {
 
   // Consumer side: mark the next `n` messages as consumed (pair with peek).
   void skip(uint32_t n) {
-    consumer_pos_.store(
-        consumer_pos_.load(std::memory_order_relaxed) + n,
-        std::memory_order_release);
+    consumer_pos_.store(consumer_pos_.load(std::memory_order_relaxed) + n,
+                        std::memory_order_release);
   }
 
   // Consumer side: prefetch the batch that starts `n` messages after the

@@ -18,8 +18,8 @@
 #include <mpi.h>
 
 #include <chrono>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <vector>
@@ -49,7 +49,9 @@ constexpr uint8_t kCancel = 1;
 long long gExecCount = 0;
 }  // namespace
 
+
 void execution(t_execution) { ++gExecCount; }
+
 
 namespace {
 
@@ -77,21 +79,30 @@ void producerRank(int numWorkers, int replays) {
         }
         batch.push_back(cmd);
         if (batch.size() == kBatchSize) {
-          MPI_Send(batch.data(), static_cast<int>(batch.size() * sizeof(Command)), MPI_BYTE,
-                    worker, 0, MPI_COMM_WORLD);
+          MPI_Send(batch.data(),
+                   static_cast<int>(batch.size() * sizeof(Command)),
+                   MPI_BYTE,
+                   worker,
+                   0,
+                   MPI_COMM_WORLD);
           batch.clear();
         }
       }
       if (!batch.empty()) {
-        MPI_Send(batch.data(), static_cast<int>(batch.size() * sizeof(Command)), MPI_BYTE, worker,
-                  0, MPI_COMM_WORLD);
+        MPI_Send(batch.data(),
+                 static_cast<int>(batch.size() * sizeof(Command)),
+                 MPI_BYTE,
+                 worker,
+                 0,
+                 MPI_COMM_WORLD);
         batch.clear();
       }
       // Reset between replays, same as bench_sharded.cpp's resetSymbol():
       // without it, replay r+1 starts from replay r's already-filled book
       // instead of a fresh one, and execution counts stop matching
       // kExecsPerReplay per replay.
-      if (r + 1 < replays) MPI_Send(nullptr, 0, MPI_BYTE, worker, 3, MPI_COMM_WORLD);
+      if (r + 1 < replays)
+        MPI_Send(nullptr, 0, MPI_BYTE, worker, 3, MPI_COMM_WORLD);
     }
     // 0-length message: end of stream for this worker.
     MPI_Send(nullptr, 0, MPI_BYTE, worker, 1, MPI_COMM_WORLD);
@@ -103,18 +114,27 @@ void producerRank(int numWorkers, int replays) {
   long long totalExecs = 0;
   for (int worker = 1; worker <= numWorkers; ++worker) {
     long long execs = 0;
-    MPI_Recv(&execs, 1, MPI_LONG_LONG, worker, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    MPI_Recv(
+        &execs, 1, MPI_LONG_LONG, worker, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
     totalExecs += execs;
   }
   const auto t1 = std::chrono::steady_clock::now();
 
   const double secs = std::chrono::duration<double>(t1 - t0).count();
-  const long long totalOrders = static_cast<long long>(n) * numWorkers * replays;
+  const long long totalOrders =
+      static_cast<long long>(n) * numWorkers * replays;
   const long long expectedExecs = kExecsPerReplay * numWorkers * replays;
-  printf("MPI sharded: %d workers, %d replays, %lld orders, %.4fs, %.2f M orders/s\n", numWorkers,
-         replays, totalOrders, secs, static_cast<double>(totalOrders) / secs / 1e6);
+  printf(
+      "MPI sharded: %d workers, %d replays, %lld orders, %.4fs, %.2f M "
+      "orders/s\n",
+      numWorkers,
+      replays,
+      totalOrders,
+      secs,
+      static_cast<double>(totalOrders) / secs / 1e6);
   if (totalExecs != expectedExecs) {
-    printf("MISMATCH: executions=%lld expected=%lld\n", totalExecs, expectedExecs);
+    printf(
+        "MISMATCH: executions=%lld expected=%lld\n", totalExecs, expectedExecs);
   }
 }
 
@@ -144,7 +164,8 @@ void workerRank(int rank) {
     int bytes = 0;
     MPI_Get_count(&status, MPI_BYTE, &bytes);
     const int count = bytes / static_cast<int>(sizeof(Command));
-    MPI_Recv(buf.data(), bytes, MPI_BYTE, 0, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    MPI_Recv(
+        buf.data(), bytes, MPI_BYTE, 0, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
     for (int i = 0; i < count; ++i) {
       const Command& cmd = buf[static_cast<size_t>(i)];
       if (cmd.type == kAdd) {
@@ -160,6 +181,7 @@ void workerRank(int rank) {
 
 }  // namespace
 
+
 int main(int argc, char** argv) {
   MPI_Init(&argc, &argv);
   int rank = 0, size = 0;
@@ -169,7 +191,8 @@ int main(int argc, char** argv) {
   const int replays = argc > 1 ? atoi(argv[1]) : 500;
   const int numWorkers = size - 1;
   if (numWorkers < 1) {
-    if (rank == 0) fprintf(stderr, "need at least 2 ranks (1 producer + 1+ workers)\n");
+    if (rank == 0)
+      fprintf(stderr, "need at least 2 ranks (1 producer + 1+ workers)\n");
     MPI_Finalize();
     return 1;
   }

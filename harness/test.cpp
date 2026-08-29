@@ -1,8 +1,9 @@
 #include <stdio.h>
-#include "limits.h"
-#include "types.h"
+
 #include "constants.h"
 #include "engine.h"
+#include "limits.h"
+#include "types.h"
 
 /* Besides crashing, the only way to sense
    what is happening internally via the
@@ -15,26 +16,39 @@
    multiple bits of base functionality
    in limit, cancel, and execution to even
    get to the most basic nontrivial tests. */
-int test_cancel(t_order orders1[], unsigned orders1_len, t_orderid cancels[],
-                unsigned cancels_len, t_order orders2[], unsigned orders2_len,
-                t_execution execs[], unsigned execs_len);
-int test(t_order orders[], unsigned orders_len, t_execution execs[],
+int test_cancel(t_order orders1[],
+                unsigned orders1_len,
+                t_orderid cancels[],
+                unsigned cancels_len,
+                t_order orders2[],
+                unsigned orders2_len,
+                t_execution execs[],
+                unsigned execs_len);
+int test(t_order orders[],
+         unsigned orders_len,
+         t_execution execs[],
          unsigned execs_len);
 
-#define TEST(num, orders, execs)                                    \
-  t_order o##num[] = orders;                                        \
-  t_execution x##num[] = execs;                                     \
-  correct += test(o##num, sizeof(o##num) / sizeof(t_order), x##num, \
+#define TEST(num, orders, execs)                    \
+  t_order o##num[] = orders;                        \
+  t_execution x##num[] = execs;                     \
+  correct += test(o##num,                           \
+                  sizeof(o##num) / sizeof(t_order), \
+                  x##num,                           \
                   sizeof(x##num) / sizeof(t_execution));
-#define TEST_CANCEL(num, orders1, cancels, orders2, execs)               \
-  t_order o1st##num[] = orders1;                                         \
-  t_orderid c##num[] = cancels;                                          \
-  t_order o2nd##num[] = orders2;                                         \
-  t_execution x##num[] = execs;                                          \
-  correct += test_cancel(o1st##num, sizeof(o1st##num) / sizeof(t_order), \
-                         c##num, sizeof(c##num) / sizeof(t_orderid),     \
-                         o2nd##num, sizeof(o2nd##num) / sizeof(t_order), \
-                         x##num, sizeof(x##num) / sizeof(t_execution));
+#define TEST_CANCEL(num, orders1, cancels, orders2, execs)    \
+  t_order o1st##num[] = orders1;                              \
+  t_orderid c##num[] = cancels;                               \
+  t_order o2nd##num[] = orders2;                              \
+  t_execution x##num[] = execs;                               \
+  correct += test_cancel(o1st##num,                           \
+                         sizeof(o1st##num) / sizeof(t_order), \
+                         c##num,                              \
+                         sizeof(c##num) / sizeof(t_orderid),  \
+                         o2nd##num,                           \
+                         sizeof(o2nd##num) / sizeof(t_order), \
+                         x##num,                              \
+                         sizeof(x##num) / sizeof(t_execution));
 #define X ,
 #define MAX_EXECS 100
 unsigned correct = 0;
@@ -46,20 +60,46 @@ unsigned execs_out_len;
 int exec_overflow;
 
 t_order oa101x100 = {"JPM", "MAX", 1, 101, 100};
+
+
 t_order ob101x100 = {"JPM", "MAX", 0, 101, 100};
+
+
 t_order oa101x50 = {"JPM", "MAX", 1, 101, 50};
+
+
 t_order ob101x50 = {"JPM", "MAX", 0, 101, 50};
+
+
 t_order oa101x25 = {"JPM", "MAX", 1, 101, 25};
+
+
 t_order ob101x25 = {"JPM", "MAX", 0, 101, 25};
+
+
 t_order ob101x25x = {"JPM", "XAM", 0, 101, 25};
 
+
 t_execution xa101x100 = {"JPM", "MAX", 1, 101, 100};
+
+
 t_execution xb101x100 = {"JPM", "MAX", 0, 101, 100};
+
+
 t_execution xa101x50 = {"JPM", "MAX", 1, 101, 50};
+
+
 t_execution xb101x50 = {"JPM", "MAX", 0, 101, 50};
+
+
 t_execution xa101x25 = {"JPM", "MAX", 1, 101, 25};
+
+
 t_execution xb101x25 = {"JPM", "MAX", 0, 101, 25};
+
+
 t_execution xb101x25x = {"JPM", "XAM", 0, 101, 25};
+
 
 int main() {
   printf(
@@ -84,10 +124,12 @@ int main() {
   TEST(8, {oa101x50 X ob101x100}, {xa101x50 X xb101x50});
 
   // incremental over fill
-  TEST(9, {oa101x100 X ob101x25 X ob101x25 X ob101x25 X ob101x25 X ob101x25},
+  TEST(9,
+       {oa101x100 X ob101x25 X ob101x25 X ob101x25 X ob101x25 X ob101x25},
        {xa101x25 X xb101x25 X xa101x25 X xb101x25 X xa101x25 X xb101x25 X
             xa101x25 X xb101x25});
-  TEST(10, {ob101x100 X oa101x25 X oa101x25 X oa101x25 X oa101x25 X oa101x25},
+  TEST(10,
+       {ob101x100 X oa101x25 X oa101x25 X oa101x25 X oa101x25 X oa101x25},
        {xa101x25 X xb101x25 X xa101x25 X xb101x25 X xa101x25 X xb101x25 X
             xa101x25 X xb101x25});
 
@@ -98,16 +140,20 @@ int main() {
   TEST_CANCEL(12, {ob101x25}, {1}, {oa101x25}, {});
 
   // cancel from front of queue
-  TEST_CANCEL(13, {ob101x25x X ob101x25}, {1}, {oa101x25},
-              {xa101x25 X xb101x25});
+  TEST_CANCEL(
+      13, {ob101x25x X ob101x25}, {1}, {oa101x25}, {xa101x25 X xb101x25});
 
   // cancel front, back, out of order then partial execution
-  TEST_CANCEL(14, {ob101x100 X ob101x25x X ob101x25x X ob101x50}, {1 X 4 X 3},
-              {oa101x50}, {xb101x25x X xa101x25});
+  TEST_CANCEL(14,
+              {ob101x100 X ob101x25x X ob101x25x X ob101x50},
+              {1 X 4 X 3},
+              {oa101x50},
+              {xb101x25x X xa101x25});
 
   printf("--------------------------------------\n");
   printf("You got %i/%i tests correct.\n", correct, totaltests);
 }
+
 
 void execution(t_execution exec) {
   execs_out_len++;
@@ -118,6 +164,7 @@ void execution(t_execution exec) {
   execs_out_iter++;
 }
 
+
 void set_globals() {
   orderid = 0;
   totaltests++;
@@ -125,6 +172,7 @@ void set_globals() {
   execs_out_iter = execs_out;
   execs_out_len = 0;
 }
+
 
 int feed_orders(t_order orders[], unsigned orders_len) {
   int id;
@@ -140,6 +188,7 @@ int feed_orders(t_order orders[], unsigned orders_len) {
   return 1;
 }
 
+
 int feed_cancels(t_orderid cancels[], unsigned cancels_len) {
   unsigned i;
   for (i = 0; i < cancels_len; i++) {
@@ -148,6 +197,7 @@ int feed_cancels(t_orderid cancels[], unsigned cancels_len) {
   return 1;
 }
 
+
 int assert_exec_count(unsigned num_execs_expected) {
   if (exec_overflow) {
     printf("too many executions, test array overflow");
@@ -155,11 +205,13 @@ int assert_exec_count(unsigned num_execs_expected) {
   }
   int correct = execs_out_len == num_execs_expected;
   if (!correct) {
-    printf("execution called %u times, should have been %u.\n", execs_out_len,
+    printf("execution called %u times, should have been %u.\n",
+           execs_out_len,
            num_execs_expected);
   }
   return correct;
 }
+
 
 int exec_eq(t_execution* e1, t_execution* e2) {
   int eq = 1;
@@ -172,6 +224,7 @@ int exec_eq(t_execution* e1, t_execution* e2) {
        e1->size == e2->size;
   return eq;
 }
+
 
 int assert_execs(t_execution execs[], unsigned execs_len) {
   unsigned i;
@@ -188,14 +241,27 @@ int assert_execs(t_execution execs[], unsigned execs_len) {
           "{symbol=%s, trader=%s, side=%i, price=%u, size=%u},\n"
           "{symbol=%s, trader=%s, side=%i, price=%u, size=%u}.\n"
           "Stopped there.\n",
-          i, i + 1, execs_out[i].symbol.data(), execs_out[i].trader.data(),
-          execs_out[i].side, execs_out[i].price, (unsigned)execs_out[i].size,
-          execs_out[i + 1].symbol.data(), execs_out[i + 1].trader.data(),
-          execs_out[i + 1].side, execs_out[i + 1].price,
-          (unsigned)execs_out[i + 1].size, execs[i].symbol.data(),
-          execs[i].trader.data(), execs[i].side, execs[i].price,
-          (unsigned)execs[i].size, execs[i + 1].symbol.data(),
-          execs[i + 1].trader.data(), execs[i + 1].side, execs[i + 1].price,
+          i,
+          i + 1,
+          execs_out[i].symbol.data(),
+          execs_out[i].trader.data(),
+          execs_out[i].side,
+          execs_out[i].price,
+          (unsigned)execs_out[i].size,
+          execs_out[i + 1].symbol.data(),
+          execs_out[i + 1].trader.data(),
+          execs_out[i + 1].side,
+          execs_out[i + 1].price,
+          (unsigned)execs_out[i + 1].size,
+          execs[i].symbol.data(),
+          execs[i].trader.data(),
+          execs[i].side,
+          execs[i].price,
+          (unsigned)execs[i].size,
+          execs[i + 1].symbol.data(),
+          execs[i + 1].trader.data(),
+          execs[i + 1].side,
+          execs[i + 1].price,
           (unsigned)execs[i + 1].size);
       return 0;
     }
@@ -203,9 +269,12 @@ int assert_execs(t_execution execs[], unsigned execs_len) {
   return 1;
 }
 
+
 /* IN: orders: sequence of orders
    OUT: points received on test */
-int test(t_order orders[], unsigned orders_len, t_execution execs[],
+int test(t_order orders[],
+         unsigned orders_len,
+         t_execution execs[],
          unsigned execs_len) {
   int ok = 1;
   set_globals();
@@ -218,11 +287,17 @@ int test(t_order orders[], unsigned orders_len, t_execution execs[],
   return ok;
 }
 
+
 /* IN: orders: sequence of orders
    OUT: points received on test */
-int test_cancel(t_order orders1[], unsigned orders1_len, t_orderid cancels[],
-                unsigned cancels_len, t_order orders2[], unsigned orders2_len,
-                t_execution execs[], unsigned execs_len) {
+int test_cancel(t_order orders1[],
+                unsigned orders1_len,
+                t_orderid cancels[],
+                unsigned cancels_len,
+                t_order orders2[],
+                unsigned orders2_len,
+                t_execution execs[],
+                unsigned execs_len) {
   int ok = 1;
   set_globals();
   init();

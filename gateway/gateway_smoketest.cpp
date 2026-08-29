@@ -56,7 +56,10 @@ void sendAll(int fd, const uint8_t* buf, size_t len) {
   size_t sent = 0;
   while (sent < len) {
     const ssize_t n = send(fd, buf + sent, len - sent, 0);
-    if (n <= 0) { perror("send"); exit(1); }
+    if (n <= 0) {
+      perror("send");
+      exit(1);
+    }
     sent += static_cast<size_t>(n);
   }
 }
@@ -83,9 +86,14 @@ std::vector<uint8_t> recvFrame(int fd) {
   return body;
 }
 
-void newOrder(int fd, const char symbol[4], uint8_t side, uint16_t price, uint32_t size,
+void newOrder(int fd,
+              const char symbol[4],
+              uint8_t side,
+              uint16_t price,
+              uint32_t size,
               uint32_t clientOrderId) {
-  uint8_t out[gw::kNewOrderLen + 2];  // +2: length prefix, not counted in kNewOrderLen
+  uint8_t out[gw::kNewOrderLen +
+              2];  // +2: length prefix, not counted in kNewOrderLen
   gw::NewOrderMsg m;
   std::memcpy(m.symbol, symbol, 4);
   m.side = side;
@@ -97,12 +105,14 @@ void newOrder(int fd, const char symbol[4], uint8_t side, uint16_t price, uint32
 }
 
 void cancelOrder(int fd, uint64_t exchangeOrderId) {
-  uint8_t out[gw::kCancelOrderLen + 2];  // +2: length prefix, not counted in kCancelOrderLen
+  uint8_t out[gw::kCancelOrderLen +
+              2];  // +2: length prefix, not counted in kCancelOrderLen
   gw::encode_cancel_order(out, exchangeOrderId);
   sendAll(fd, out, sizeof(out));
 }
 
 }  // namespace
+
 
 int main(int argc, char** argv) {
   const int port = argc > 1 ? atoi(argv[1]) : 9000;
@@ -129,7 +139,9 @@ int main(int argc, char** argv) {
     aFilled = m.side == 1 && m.price == 100 && m.size == 10 &&
               std::memcmp(m.symbol, "AAPL", 4) == 0;
   }
-  check(aFilled, "session A gets execution report for its resting sell (side/price/size correct)");
+  check(aFilled,
+        "session A gets execution report for its resting sell (side/price/size "
+        "correct)");
 
   f = recvFrame(b);
   bool bFilled = !f.empty() && f[0] == gw::kExecution;
@@ -137,12 +149,15 @@ int main(int argc, char** argv) {
     const gw::ExecutionMsg m = gw::decode_execution(f.data());
     bFilled = m.side == 0 && m.price == 100 && m.size == 10;
   }
-  check(bFilled, "session B gets execution report for its crossing buy (side/price/size correct)");
+  check(bFilled,
+        "session B gets execution report for its crossing buy (side/price/size "
+        "correct)");
 
   printf("--- cancel ownership: B can't cancel A's order ---\n");
   newOrder(a, "MSFT", /*sell*/ 1, 50, 5, /*clientOrderId*/ 2);
   f = recvFrame(a);
-  check(!f.empty() && f[0] == gw::kAck, "session A gets Ack for MSFT resting sell");
+  check(!f.empty() && f[0] == gw::kAck,
+        "session A gets Ack for MSFT resting sell");
   uint64_t msftOrderId = 0;
   if (!f.empty() && f[0] == gw::kAck) msftOrderId = gw::get_u64(f.data() + 5);
 
@@ -150,34 +165,41 @@ int main(int argc, char** argv) {
   f = recvFrame(b);
   bool notOwner = !f.empty() && f[0] == gw::kCancelReject &&
                   f[9] == static_cast<uint8_t>(gw::RejectReason::kNotOwner);
-  check(notOwner, "session B gets CancelReject(kNotOwner) for session A's order");
+  check(notOwner,
+        "session B gets CancelReject(kNotOwner) for session A's order");
 
   printf("--- cancel by the actual owner ---\n");
   cancelOrder(a, msftOrderId);
   f = recvFrame(a);
-  check(!f.empty() && f[0] == gw::kCancelAck, "session A gets CancelAck for its own order");
+  check(!f.empty() && f[0] == gw::kCancelAck,
+        "session A gets CancelAck for its own order");
 
   printf("--- self-trade prevention: same session can't cross itself ---\n");
   newOrder(a, "GOOG", /*sell*/ 1, 200, 10, /*clientOrderId*/ 5);
   f = recvFrame(a);
-  check(!f.empty() && f[0] == gw::kAck, "session A gets Ack for GOOG resting sell");
+  check(!f.empty() && f[0] == gw::kAck,
+        "session A gets Ack for GOOG resting sell");
 
   newOrder(a, "GOOG", /*buy*/ 0, 200, 10, /*clientOrderId*/ 6);
   f = recvFrame(a);
-  check(!f.empty() && f[0] == gw::kAck, "session A gets Ack for its own crossing buy (accepted, not filled)");
+  check(!f.empty() && f[0] == gw::kAck,
+        "session A gets Ack for its own crossing buy (accepted, not filled)");
   // No execution report should follow: the resting sell was self-trade
   // cancelled instead of matched. Confirm by sending a real cross from a
   // different session next and checking it's the one that gets filled.
   newOrder(b, "GOOG", /*sell*/ 1, 200, 10, /*clientOrderId*/ 2);
   f = recvFrame(b);
-  check(!f.empty() && f[0] == gw::kAck, "session B gets Ack for its own GOOG sell");
+  check(!f.empty() && f[0] == gw::kAck,
+        "session B gets Ack for its own GOOG sell");
   f = recvFrame(a);
   bool stpFilled = !f.empty() && f[0] == gw::kExecution;
   if (stpFilled) {
     const gw::ExecutionMsg m = gw::decode_execution(f.data());
     stpFilled = m.side == 0 && m.price == 200 && m.size == 10;
   }
-  check(stpFilled, "session A's resting buy fills against session B, not its own earlier sell");
+  check(stpFilled,
+        "session A's resting buy fills against session B, not its own earlier "
+        "sell");
 
   printf("--- validation: bad price rejected ---\n");
   newOrder(a, "AAPL", 0, /*price*/ 0, 1, 3);
@@ -189,8 +211,9 @@ int main(int argc, char** argv) {
   printf("--- validation: unknown symbol rejected ---\n");
   newOrder(a, "ZZZZ", 0, 100, 1, 4);
   f = recvFrame(a);
-  bool badSymbol = !f.empty() && f[0] == gw::kReject &&
-                   f[5] == static_cast<uint8_t>(gw::RejectReason::kUnknownSymbol);
+  bool badSymbol =
+      !f.empty() && f[0] == gw::kReject &&
+      f[5] == static_cast<uint8_t>(gw::RejectReason::kUnknownSymbol);
   check(badSymbol, "unknown symbol gets Reject(kUnknownSymbol)");
 
   (void)sellOrderId;

@@ -60,8 +60,9 @@ struct Encoder {
 };
 
 /* Stock Directory: type(1) + locate(2) + symbol(4) = 7 bytes. */
-inline size_t encode_stock_directory(uint8_t* buf, uint16_t locate,
-                                      const Field& symbol) {
+inline size_t encode_stock_directory(uint8_t* buf,
+                                     uint16_t locate,
+                                     const Field& symbol) {
   buf[0] = kStockDirectory;
   put_u16(buf + 1, locate);
   std::memcpy(buf + 3, symbol.data(), 4);
@@ -98,8 +99,9 @@ inline size_t encode_delete(uint8_t* buf, uint16_t locate, uint32_t orderid) {
    Directory message per newly-seen symbol, then 1 Add or Delete per
    order, in feed order. Returns the wire bytes; order_offsets[i] is the
    byte offset of order i's message (skips directory messages). */
-inline std::vector<uint8_t> encode_feed(const t_order* orders, int n,
-                                         std::vector<size_t>* order_offsets) {
+inline std::vector<uint8_t> encode_feed(const t_order* orders,
+                                        int n,
+                                        std::vector<size_t>* order_offsets) {
   Encoder enc;
   std::vector<uint8_t> wire;
   wire.reserve(static_cast<size_t>(n) * 14 + kMaxLocates * 7);
@@ -119,7 +121,7 @@ inline std::vector<uint8_t> encode_feed(const t_order* orders, int n,
     }
     if (order_offsets) order_offsets->push_back(wire.size());
     const size_t len = (o.price == 0) ? encode_delete(tmp, locate, o.size)
-                                       : encode_add(tmp, locate, o);
+                                      : encode_add(tmp, locate, o);
     wire.insert(wire.end(), tmp, tmp + len);
   }
   return wire;

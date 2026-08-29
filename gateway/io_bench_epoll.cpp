@@ -64,7 +64,10 @@ void handleReadable(int fd) {
       if (got < static_cast<ssize_t>(sizeof(buf))) break;
       continue;
     }
-    if (got == 0) { closeSession(fd); return; }
+    if (got == 0) {
+      closeSession(fd);
+      return;
+    }
     if (errno == EAGAIN || errno == EWOULDBLOCK) break;
     closeSession(fd);
     return;
@@ -84,13 +87,15 @@ void handleReadable(int fd) {
     s.recvPos += 2 + len;
   }
   if (s.recvPos > 0) {
-    s.recvBuf.erase(s.recvBuf.begin(), s.recvBuf.begin() + static_cast<long>(s.recvPos));
+    s.recvBuf.erase(s.recvBuf.begin(),
+                    s.recvBuf.begin() + static_cast<long>(s.recvPos));
     s.recvPos = 0;
   }
   if (!out.empty()) send(fd, out.data(), out.size(), MSG_NOSIGNAL);
 }
 
 }  // namespace
+
 
 int main(int argc, char** argv) {
   const int port = argc > 1 ? atoi(argv[1]) : 9000;
@@ -139,7 +144,10 @@ int main(int argc, char** argv) {
         }
         continue;
       }
-      if (events[i].events & (EPOLLHUP | EPOLLERR)) { closeSession(fd); continue; }
+      if (events[i].events & (EPOLLHUP | EPOLLERR)) {
+        closeSession(fd);
+        continue;
+      }
       if (events[i].events & EPOLLIN) handleReadable(fd);
     }
   }

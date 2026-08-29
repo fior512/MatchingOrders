@@ -61,7 +61,6 @@ class OrderBook {
   static void setSelfTradeCheck(SelfTradeCheck fn) { s_selfTradeCheck = fn; }
 
  private:
-
   // One price level: FIFO of live order ids at that price
   // (head == 0 means empty).
   //
@@ -97,12 +96,12 @@ class OrderBook {
   static SelfTradeCheck s_selfTradeCheck;
 
   // Order arena, indexed by order id.
-  uint32_t size_[kMaxNumOrders];  /* remaining size; 0 => cancelled */
-  Field trader_[kMaxNumOrders];   /* trader tag */
-  uint32_t next_[kMaxNumOrders];  /* next order id in the price FIFO */
+  uint32_t size_[kMaxNumOrders]; /* remaining size; 0 => cancelled */
+  Field trader_[kMaxNumOrders];  /* trader tag */
+  uint32_t next_[kMaxNumOrders]; /* next order id in the price FIFO */
 
-  SideLadder bid_;  /* resting bids */
-  SideLadder ask_;  /* resting asks */
+  SideLadder bid_; /* resting bids */
+  SideLadder ask_; /* resting asks */
 
   // Monotonically-increasing orderID
   uint32_t curOrderID_;

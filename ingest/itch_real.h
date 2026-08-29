@@ -23,7 +23,8 @@ inline uint16_t get_u16(const uint8_t* p) {
   return static_cast<uint16_t>((p[0] << 8) | p[1]);
 }
 inline uint32_t get_u32(const uint8_t* p) {
-  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+  return (static_cast<uint32_t>(p[0]) << 24) |
+         (static_cast<uint32_t>(p[1]) << 16) |
          (static_cast<uint32_t>(p[2]) << 8) | p[3];
 }
 inline uint64_t get_u48(const uint8_t* p) {
@@ -79,8 +80,10 @@ struct OrderExecuted {
   uint64_t match_number;
 };
 inline OrderExecuted decode_executed(const uint8_t* body) {
-  return OrderExecuted{decode_header(body), get_u64(body + 11), get_u32(body + 19),
-                        get_u64(body + 23)};
+  return OrderExecuted{decode_header(body),
+                       get_u64(body + 11),
+                       get_u32(body + 19),
+                       get_u64(body + 23)};
 }
 
 struct OrderExecutedWithPrice {
@@ -93,11 +96,11 @@ struct OrderExecutedWithPrice {
 };
 inline OrderExecutedWithPrice decode_executed_price(const uint8_t* body) {
   return OrderExecutedWithPrice{decode_header(body),
-                                 get_u64(body + 11),
-                                 get_u32(body + 19),
-                                 get_u64(body + 23),
-                                 static_cast<char>(body[31]),
-                                 get_u32(body + 32)};
+                                get_u64(body + 11),
+                                get_u32(body + 19),
+                                get_u64(body + 23),
+                                static_cast<char>(body[31]),
+                                get_u32(body + 32)};
 }
 
 struct OrderCancel {
@@ -106,7 +109,8 @@ struct OrderCancel {
   uint32_t cancelled_shares;
 };
 inline OrderCancel decode_cancel(const uint8_t* body) {
-  return OrderCancel{decode_header(body), get_u64(body + 11), get_u32(body + 19)};
+  return OrderCancel{
+      decode_header(body), get_u64(body + 11), get_u32(body + 19)};
 }
 
 struct OrderDelete {
@@ -125,8 +129,11 @@ struct OrderReplace {
   uint32_t price_x10000;
 };
 inline OrderReplace decode_replace(const uint8_t* body) {
-  return OrderReplace{decode_header(body), get_u64(body + 11), get_u64(body + 19),
-                       get_u32(body + 27), get_u32(body + 31)};
+  return OrderReplace{decode_header(body),
+                      get_u64(body + 11),
+                      get_u64(body + 19),
+                      get_u32(body + 27),
+                      get_u32(body + 31)};
 }
 
 struct Trade {
@@ -169,21 +176,36 @@ inline StockDirectory decode_directory(const uint8_t* body) {
 // desync, not silently skipped, by the caller in bench_itch_real.cpp.
 inline int expected_len(char type) {
   switch (type) {
-    case 'S': return 12;
-    case 'R': return 39;
-    case 'H': return 25;
-    case 'Y': return 20;
-    case 'L': return 26;
-    case 'A': return 36;
-    case 'F': return 40;
-    case 'E': return 31;
-    case 'C': return 36;
-    case 'X': return 23;
-    case 'D': return 19;
-    case 'U': return 35;
-    case 'P': return 44;
-    case 'V': return 35;
-    default: return -1;
+    case 'S':
+      return 12;
+    case 'R':
+      return 39;
+    case 'H':
+      return 25;
+    case 'Y':
+      return 20;
+    case 'L':
+      return 26;
+    case 'A':
+      return 36;
+    case 'F':
+      return 40;
+    case 'E':
+      return 31;
+    case 'C':
+      return 36;
+    case 'X':
+      return 23;
+    case 'D':
+      return 19;
+    case 'U':
+      return 35;
+    case 'P':
+      return 44;
+    case 'V':
+      return 35;
+    default:
+      return -1;
   }
 }
 

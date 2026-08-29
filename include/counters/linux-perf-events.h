@@ -2,15 +2,16 @@
 #define COUNTERS_LINUX_PERF_EVENTS_H_
 #ifdef __linux__
 
-#include <asm/unistd.h>
-#include <linux/perf_event.h>
-#include <sys/ioctl.h>
-#include <unistd.h>
-#include <cerrno>
-#include <cstdint>
-#include <cstring>
-#include <string>
-#include <vector>
+  #include <asm/unistd.h>
+  #include <linux/perf_event.h>
+  #include <sys/ioctl.h>
+  #include <unistd.h>
+
+  #include <cerrno>
+  #include <cstdint>
+  #include <cstring>
+  #include <string>
+  #include <vector>
 
 namespace counters {
 
@@ -25,7 +26,7 @@ class LinuxEvents {
   std::vector<uint64_t> ids{};
   std::vector<int> all_fds{};
 
-public:
+ public:
   explicit LinuxEvents(std::vector<int> config_vec) {
     std::vector<int> current_configs = config_vec;
 
@@ -60,7 +61,7 @@ public:
     }
   }
 
-  inline void end(std::vector<unsigned long long> &results) {
+  inline void end(std::vector<unsigned long long>& results) {
     last_read_scheduled = false;
     if (fd == -1) return;
 
@@ -74,16 +75,15 @@ public:
 
     // Layout with TOTAL_TIME_ENABLED | TOTAL_TIME_RUNNING | GROUP | ID:
     //   nr, time_enabled, time_running, { value, id } * nr
-    uint64_t nr           = temp_result_vec[0];
+    uint64_t nr = temp_result_vec[0];
     uint64_t time_enabled = temp_result_vec[1];
     uint64_t time_running = temp_result_vec[2];
 
-    last_read_scheduled =
-        (time_running > 0) && (time_running == time_enabled);
+    last_read_scheduled = (time_running > 0) && (time_running == time_enabled);
 
     for (uint64_t i = 0; i < nr; ++i) {
       uint64_t value = temp_result_vec[3 + 2 * i];
-      uint64_t id    = temp_result_vec[3 + 2 * i + 1];
+      uint64_t id = temp_result_vec[3 + 2 * i + 1];
       results[i] = value;
       if (ids[i] != id) report_error("event mismatch");
     }
@@ -93,8 +93,8 @@ public:
   bool last_scheduled() const { return last_read_scheduled; }
   size_t event_count() const { return num_events; }
 
-private:
-  bool try_open(const std::vector<int> &configs) {
+ private:
+  bool try_open(const std::vector<int>& configs) {
     working = true;
     fd = -1;
     all_fds.clear();
@@ -102,16 +102,15 @@ private:
     ids.assign(configs.size(), 0);
 
     memset(&attribs, 0, sizeof(attribs));
-    attribs.type           = TYPE;
-    attribs.size           = sizeof(attribs);
-    attribs.disabled       = 1;
+    attribs.type = TYPE;
+    attribs.size = sizeof(attribs);
+    attribs.disabled = 1;
     attribs.exclude_kernel = 1;
-    attribs.exclude_hv     = 1;
-    attribs.sample_period  = 0;
-    attribs.read_format    = PERF_FORMAT_GROUP
-                           | PERF_FORMAT_ID
-                           | PERF_FORMAT_TOTAL_TIME_ENABLED
-                           | PERF_FORMAT_TOTAL_TIME_RUNNING;
+    attribs.exclude_hv = 1;
+    attribs.sample_period = 0;
+    attribs.read_format = PERF_FORMAT_GROUP | PERF_FORMAT_ID |
+                          PERF_FORMAT_TOTAL_TIME_ENABLED |
+                          PERF_FORMAT_TOTAL_TIME_RUNNING;
 
     int group = -1;
     for (size_t i = 0; i < configs.size(); ++i) {
@@ -137,13 +136,16 @@ private:
   bool probe_scheduling() {
     if (fd == -1) return false;
 
-    if (ioctl(fd, PERF_EVENT_IOC_RESET,  PERF_IOC_FLAG_GROUP) == -1) return false;
-    if (ioctl(fd, PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP) == -1) return false;
+    if (ioctl(fd, PERF_EVENT_IOC_RESET, PERF_IOC_FLAG_GROUP) == -1)
+      return false;
+    if (ioctl(fd, PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP) == -1)
+      return false;
 
     volatile int sink = 0;
     for (int i = 0; i < 10000; ++i) sink += i;
 
-    if (ioctl(fd, PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP) == -1) return false;
+    if (ioctl(fd, PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP) == -1)
+      return false;
 
     if (read(fd, temp_result_vec.data(), temp_result_vec.size() * 8) == -1) {
       return false;
@@ -159,10 +161,10 @@ private:
     fd = -1;
   }
 
-  void report_error(const std::string &) { working = false; }
+  void report_error(const std::string&) { working = false; }
 };
 
-} // namespace counters
+}  // namespace counters
 
-#endif // __linux__
-#endif // COUNTERS_LINUX_PERF_EVENTS_H_
+#endif  // __linux__
+#endif  // COUNTERS_LINUX_PERF_EVENTS_H_

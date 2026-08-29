@@ -1,45 +1,47 @@
-#include <iostream>
-#include <stdio.h>
-#include <time.h>
 #include <math.h>
 #include <sched.h>
-#include <vector>
-#include <atomic>
-#include <thread>
-#include <mutex>
-#include <condition_variable>
-#include <map>
+#include <stdio.h>
+#include <time.h>
+
 #include <algorithm>
-#include <utility>
+#include <atomic>
 #include <cctype>
+#include <cerrno>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
-#include <cerrno>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
 #ifndef __MACH__
-#include <sys/mman.h>
+  #include <sys/mman.h>
 #endif
 
 #ifdef __MACH__
-#include <mach/clock.h>
-#include <mach/mach.h>
+  #include <mach/clock.h>
+  #include <mach/mach.h>
 #endif
 
-#include "limits.h"
-#include "types.h"
-#include "engine.h"
-#include "score_feed.h"
-#include "bench.h"
-#include "spsc_queue.h"
-#include "cpu_topology.h"
-
-#include <chrono>
 #include <pthread.h>
 #include <unistd.h>
+
+#include <chrono>
+
+#include "bench.h"
+#include "cpu_topology.h"
+#include "engine.h"
+#include "limits.h"
+#include "score_feed.h"
+#include "spsc_queue.h"
+#include "types.h"
 
 void feed(unsigned begin, unsigned end);
 long long timediff(struct timespec start, struct timespec end);
 void print_cpuaffinity();
-void current_utc_time(struct timespec *ts);
+void current_utc_time(struct timespec* ts);
 
 // CPU selection (which physical core gets the producer/consumer) lives in
 // cpu_topology.h, shared with shard.h's per-shard core pinning. See that
@@ -70,6 +72,7 @@ static inline uint64_t rdtsc_now() {
   return ((uint64_t)hi << 32) | lo;
 }
 
+
 /* Mean cost of one back-to-back pair of clock reads, in ns. */
 static double calibrate_timer_ns() {
   const int kIters = 200000;
@@ -81,9 +84,11 @@ static double calibrate_timer_ns() {
     current_utc_time(&t);
   }
   clock_gettime(CLOCK_MONOTONIC, &b);
-  return (double)((b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec)) /
+  return (double)((b.tv_sec - a.tv_sec) * 1000000000LL +
+                  (b.tv_nsec - a.tv_nsec)) /
          (double)kIters;
 }
+
 
 /* Seconds-per-tick for the invariant TSC, against CLOCK_MONOTONIC. */
 static void calibrate_tsc() {
@@ -99,8 +104,8 @@ static void calibrate_tsc() {
   g_tsc_ns_per_tick = ns / (double)(t1 - t0);
 }
 
-void current_utc_time(struct timespec *ts) {
 
+void current_utc_time(struct timespec* ts) {
 #ifdef __MACH__  // OS X does not have clock_gettime, use clock_get_time
   clock_serv_t cclock;
   mach_timespec_t mts;
@@ -113,6 +118,7 @@ void current_utc_time(struct timespec *ts) {
   clock_gettime(CLOCK_MONOTONIC_RAW, ts);
 #endif
 }
+
 
 /* This script provides indicative unofficial score.
    Lowest score wins.
@@ -141,6 +147,7 @@ void current_utc_time(struct timespec *ts) {
 
 void execution(t_execution exec) {};
 
+
 // Number of replays of the full feed: more replays => more samples and
 // a tighter, more stable estimate of the latency distribution.
 static const int kReplays = 500;
@@ -162,6 +169,7 @@ static const int kWarmupReplays = 20;
 
 static SpscBatchQueue<t_order, 65536> g_feed_queue;
 static std::atomic<bool> g_producer_stop{false};
+
 
 // Producer rendezvous. Producer blocks on a condition variable instead of
 // polling with sleep_for(100us). A sleeping poller re-arms a hrtimer ~10k
@@ -198,6 +206,7 @@ void producer_main(int raw_feed_len) {
   }
 }
 
+
 /* Stage a whole replay into the SPSC (producer rendezvous). Not timed. */
 void stage_replay() {
   {
@@ -211,6 +220,7 @@ void stage_replay() {
     g_replay_ready = false;
   }
 }
+
 
 /* Drain one batch from the pre-staged replay. Timed.
    Zero-copy fast path: dispatch straight out of the SPSC buffer (peek/skip)
@@ -245,6 +255,7 @@ void drain_feed_batch() {
   }
 }
 
+
 /* Feed [begin, end) to the engine through the SPSC, batch by batch. */
 void feed(unsigned begin, unsigned end) {
   stage_replay();
@@ -252,6 +263,7 @@ void feed(unsigned begin, unsigned end) {
     drain_feed_batch();
   }
 }
+
 
 #ifndef __MACH__
 // Best-effort isolation of the measured thread. Each of these targets a
@@ -276,10 +288,14 @@ static void isolate_measured_thread() {
   struct sched_param sp;
   sp.sched_priority = 80;
   if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
-    printf("note: SCHED_FIFO unavailable (%s), run as root or raise "
-           "RLIMIT_RTPRIO for a stabler sd\n", strerror(errno));
+    printf(
+        "note: SCHED_FIFO unavailable (%s), run as root or raise "
+        "RLIMIT_RTPRIO for a stabler sd\n",
+        strerror(errno));
   }
 }
+
+
 #endif
 
 int main() {
@@ -329,7 +345,8 @@ int main() {
         (void)rdtsc_now();
       }
       const uint64_t b = rdtsc_now();
-      g_timer_overhead_ns = (double)(b - a) * g_tsc_ns_per_tick / (double)kIters;
+      g_timer_overhead_ns =
+          (double)(b - a) * g_tsc_ns_per_tick / (double)kIters;
     } else {
       g_timer_overhead_ns = calibrate_timer_ns();
     }
@@ -409,13 +426,22 @@ int main() {
   double score = 0.5 * (late_mean + late_sd);
 
   printf("hardware counters: %s\n", have_counters ? "enabled" : "unavailable");
-  printf("replays: %d, batches/replay: %d, samples: %zu\n", kReplays,
-         batches_per_replay, samples);
-  printf("mean(batch latency) = %1.2f ns, sd = %1.2f ns, min = %lld ns, max = %lld ns\n",
-         late_mean, late_sd, late_min, late_max);
-  printf("You scored %1.2f (0.5 * (mean + sd)). Try to minimize this.\n", score);
+  printf("replays: %d, batches/replay: %d, samples: %zu\n",
+         kReplays,
+         batches_per_replay,
+         samples);
+  printf(
+      "mean(batch latency) = %1.2f ns, sd = %1.2f ns, min = %lld ns, max = "
+      "%lld ns\n",
+      late_mean,
+      late_sd,
+      late_min,
+      late_max);
+  printf("You scored %1.2f (0.5 * (mean + sd)). Try to minimize this.\n",
+         score);
   printf("  timer overhead: %1.2f ns/batch (%1.0f%% of the mean) via %s\n",
-         g_timer_overhead_ns, 100.0 * g_timer_overhead_ns / late_mean,
+         g_timer_overhead_ns,
+         100.0 * g_timer_overhead_ns / late_mean,
          g_use_tsc ? "rdtsc" : "clock_gettime");
   printf("  mean net of timer: %1.2f ns/batch (%1.3f ns/order)\n",
          late_mean - g_timer_overhead_ns,
@@ -450,31 +476,48 @@ int main() {
     }
     const double tsd = sqrt(tsq / (double)keep);
 
-    printf("  percentiles: p50 %lld | p90 %lld | p99 %lld | p99.9 %lld | p99.99 %lld ns\n",
-           p50, p90, p99, p999, p9999);
+    printf(
+        "  percentiles: p50 %lld | p90 %lld | p99 %lld | p99.9 %lld | p99.99 "
+        "%lld ns\n",
+        p50,
+        p90,
+        p99,
+        p999,
+        p9999);
     /* Throughput implied by each latency percentile: a batch of
        kMsgBatchSize orders taking that long, back to back. Not a
        measured aggregate rate. This is what each percentile's latency
        implies about instantaneous per-batch throughput, for comparison
        against the mean-derived M orders/s figure. */
-    printf("  throughput @ percentile (orders/batch=%d): p50 %1.2f M/s | p90 %1.2f M/s"
-           " | p99 %1.2f M/s | p99.9 %1.2f M/s | p99.99 %1.2f M/s\n",
-           kMsgBatchSize,
-           kMsgBatchSize * 1000.0 / p50, kMsgBatchSize * 1000.0 / p90,
-           kMsgBatchSize * 1000.0 / p99, kMsgBatchSize * 1000.0 / p999,
-           kMsgBatchSize * 1000.0 / p9999);
+    printf(
+        "  throughput @ percentile (orders/batch=%d): p50 %1.2f M/s | p90 "
+        "%1.2f M/s"
+        " | p99 %1.2f M/s | p99.9 %1.2f M/s | p99.99 %1.2f M/s\n",
+        kMsgBatchSize,
+        kMsgBatchSize * 1000.0 / p50,
+        kMsgBatchSize * 1000.0 / p90,
+        kMsgBatchSize * 1000.0 / p99,
+        kMsgBatchSize * 1000.0 / p999,
+        kMsgBatchSize * 1000.0 / p9999);
     printf("  trimmed (99.9%%): mean %1.2f ns, sd %1.2f ns -> score %1.2f\n",
-           tmean, tsd, 0.5 * (tmean + tsd));
+           tmean,
+           tsd,
+           0.5 * (tmean + tsd));
   }
 
   // --- per-replay hardware counters from the same runs ----------------
   if (have_counters) {
     counters::event_aggregate agg;
     for (size_t j = 0; j < replay_counts.size(); ++j) agg << replay_counts[j];
-    printf("per-replay: mean %1.0f ns | cycles %1.0f | instr %1.0f", agg.elapsed_ns(),
-           agg.cycles(), agg.instructions());
-    if (agg.cycles() > 0) printf(" | IPC %1.3f", agg.instructions() / agg.cycles());
-    printf(" | branches %1.0f | br-miss %1.0f", agg.branches(), agg.branch_misses());
+    printf("per-replay: mean %1.0f ns | cycles %1.0f | instr %1.0f",
+           agg.elapsed_ns(),
+           agg.cycles(),
+           agg.instructions());
+    if (agg.cycles() > 0)
+      printf(" | IPC %1.3f", agg.instructions() / agg.cycles());
+    printf(" | branches %1.0f | br-miss %1.0f",
+           agg.branches(),
+           agg.branch_misses());
     if (agg.branches() > 0)
       printf(" (%1.3f%%)", 100.0 * agg.branch_misses() / agg.branches());
     printf(" | cache-miss %1.0f\n", agg.cache_misses());
@@ -493,21 +536,30 @@ int main() {
   params.max_repeat = 100000;         // guard against runaway growth
   params.min_time_per_inner_ns = 30000;
 
-  counters::event_aggregate whole =
-      counters::bench([&]() {
+  counters::event_aggregate whole = counters::bench(
+      [&]() {
         init();
         feed(0, raw_feed_len);
         destroy();
-      }, params);
+      },
+      params);
 
   printf("full replay via bench.h: %d samples, inner x%d\n",
-         whole.iteration_count(), whole.inner_iteration_count());
+         whole.iteration_count(),
+         whole.inner_iteration_count());
   printf("  mean %1.0f ns | fastest %1.0f ns | worst %1.0f ns\n",
-         whole.elapsed_ns(), whole.fastest_elapsed_ns(), whole.worst.elapsed_ns());
+         whole.elapsed_ns(),
+         whole.fastest_elapsed_ns(),
+         whole.worst.elapsed_ns());
   if (have_counters) {
-    printf("  mean cycles %1.0f | instr %1.0f", whole.cycles(), whole.instructions());
-    if (whole.cycles() > 0) printf(" | IPC %1.3f", whole.instructions() / whole.cycles());
-    printf(" | branches %1.0f | br-miss %1.0f", whole.branches(), whole.branch_misses());
+    printf("  mean cycles %1.0f | instr %1.0f",
+           whole.cycles(),
+           whole.instructions());
+    if (whole.cycles() > 0)
+      printf(" | IPC %1.3f", whole.instructions() / whole.cycles());
+    printf(" | branches %1.0f | br-miss %1.0f",
+           whole.branches(),
+           whole.branch_misses());
     if (whole.branches() > 0)
       printf(" (%1.3f%%)", 100.0 * whole.branch_misses() / whole.branches());
     printf(" | cache-miss %1.0f\n", whole.cache_misses());
@@ -524,6 +576,7 @@ int main() {
   return 0;
 }
 
+
 long long timediff(struct timespec start, struct timespec end) {
   struct timespec temp;
   if ((end.tv_nsec - start.tv_nsec) < 0) {
@@ -535,6 +588,7 @@ long long timediff(struct timespec start, struct timespec end) {
   }
   return (temp.tv_sec * 1000000000) + temp.tv_nsec;
 }
+
 
 void print_cpuaffinity() {
 #ifndef __MACH__

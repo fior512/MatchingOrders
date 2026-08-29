@@ -8,10 +8,10 @@
 #include <cstdio>
 #include <vector>
 
-#include "types.h"
-#include "score_feed.h"
 #include "bench.h"
 #include "itch_wire.h"
+#include "score_feed.h"
+#include "types.h"
 
 int main() {
   const int n = sizeof(raw_feed) / sizeof(t_order);
@@ -86,14 +86,20 @@ int main() {
       params);
 
   const double orders = static_cast<double>(n);
-  printf("ingest decode-only (ITCH-modeled): %d orders/replay, %d samples, "
-         "%zu wire bytes\n",
-         n, agg.iteration_count(), wire.size());
+  printf(
+      "ingest decode-only (ITCH-modeled): %d orders/replay, %d samples, "
+      "%zu wire bytes\n",
+      n,
+      agg.iteration_count(),
+      wire.size());
   printf("  ns/order      %6.3f   (replay %1.0f ns, fastest %1.0f ns)\n",
-         agg.elapsed_ns() / orders, agg.elapsed_ns(), agg.fastest_elapsed_ns());
+         agg.elapsed_ns() / orders,
+         agg.elapsed_ns(),
+         agg.fastest_elapsed_ns());
   if (agg.cycles() > 0) {
     printf("  cycles/order  %6.2f\n", agg.cycles() / orders);
-    printf("  instr/order   %6.2f   (IPC %1.3f)\n", agg.instructions() / orders,
+    printf("  instr/order   %6.2f   (IPC %1.3f)\n",
+           agg.instructions() / orders,
            agg.instructions() / agg.cycles());
     printf("  br-miss/order %6.3f   (%1.2f%% of %1.1f branches/order)\n",
            agg.branch_misses() / orders,
