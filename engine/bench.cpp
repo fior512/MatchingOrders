@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
 
 #include "engine.h"
 #include "score_feed.h"
@@ -15,12 +16,13 @@
 
 void execution(t_execution exec) { (void)exec; }
 
-int main() {
+int main(int argc, char** argv) {
 #ifndef __MACH__
-  /* CPU 0 services most IRQs on Linux, adds tail latency unrelated to engine. */
+  /* CPU 0 services most IRQs on Linux, adds tail latency unrelated to engine.
+     Optional arg overrides the pin: bench_engine [cpu]. */
   cpu_set_t set;
   CPU_ZERO(&set);
-  CPU_SET(2, &set);
+  CPU_SET(argc > 1 ? std::atoi(argv[1]) : 2, &set);
   sched_setaffinity(0, sizeof(set), &set);
 #endif
 

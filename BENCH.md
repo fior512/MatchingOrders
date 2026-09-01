@@ -30,6 +30,7 @@ rm -rf build && cmake -G Ninja -B build -DBENCH_NETWORK=OFF && ninja -C build
 |---|---|---|---|
 | `score` | `harness/score.cpp` | official submission score | `./build/score` |
 | `bench_engine` | `engine/bench.cpp` | matching only, no I/O | `./build/bench_engine` |
+| `liquibook_compare` | `tools/liquibook_compare.cpp` | head-to-head matching, this repo vs liquibook, identical stream from the real ITCH file | ad hoc build, see PERFORMANCE.md "Comparators"; needs `third_party/liquibook`. `./build/liquibook_compare` |
 | `latency_bench` | `engine/latency_bench.cpp` | per-call latency, add/cancel/match: single-call discrete tick distribution, timer overhead, and a batched per-order distribution (real spread, not timer-quantized). Results: [PERFORMANCE.md](PERFORMANCE.md#per-order-latency-distribution-measured-shape-confirmed-real-not-noise) | `./build/latency_bench` (`--svg` prints single-call bar geometry, `--dist-svg <path>` writes the batched distribution as 3 SVGs, one per phase) |
 | `bench_sharded` | `sharding/bench.cpp` | multi-core scaling, producer/shard ratios | `./build/bench_sharded` |
 | `bench_liquidity` | `sharding/liquidity_bench.cpp` | LPT vs hash symbol placement under skewed volume | `./build/bench_liquidity` |

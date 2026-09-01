@@ -6,3 +6,4 @@ build-asan/
 testdata/
 *.wal
 .serena/
+third_party/
