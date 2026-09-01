@@ -1,6 +1,6 @@
 # QuantCup limit order book, C++
 
-Multi-core matching engine, ~500 M orders/s per core, near-linear across shards. Real ITCH-modeled ingestion pipeline checked against a live NASDAQ ITCH file, a standing TCP order-entry gateway, a group-commit WAL for crash recovery, and a DPDK NIC path. Benchmarked head-to-head against CppTrader and liquibook on the same real ITCH file, not synthetic numbers on both sides.
+Multi-core matching engine, ~500 M orders/s per core, near-linear across shards. Real ITCH-modeled ingestion pipeline checked against a live NASDAQ ITCH file, a standing TCP order-entry gateway, a group-commit WAL for crash recovery, and a DPDK NIC path. CppTrader and liquibook benchmarked locally, both against the same real NASDAQ ITCH file this repo uses.
 
 Started from the [QuantCup][] problem: upstream ([ajtulloch/quantcup-orderbook][upstream], `winning-cpp-engine` branch) ported the original hand-coded C engine to C++/STL/Boost. Everything past that core engine is new:
 - fixed arrays replacing hot-path STL, Boost dropped entirely
@@ -43,21 +43,21 @@ Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. Absolutes swing 10-
 
 ## Comparators: CppTrader and liquibook, measured locally
 
-Both cloned and built from source on this box, run against the same real NASDAQ ITCH file this repo's own ingestion benchmarks use (`testdata/itch_sample.bin`, 4.37M messages).
+Both cloned and built from source on this box. CppTrader consumes the real ITCH file directly. liquibook has no ITCH decoder, so `tools/liquibook_compare.cpp` decodes the file once and replays one identical event stream into both books back to back, same binary, same loop.
 Full methodology, build notes, and caveats about what each number does/doesn't include: PERFORMANCE.md, "Comparators" section.
 
 | comparison | this repo | CppTrader | liquibook |
 |---|---|---|---|
-| matching only, no decode | 415 ± 42 M orders/s (`bench_engine`) | n/a | 1.68 ± 0.07 M orders/s (`pt_order_book`) |
-| real-file decode + match | ~12.5 M orders/s (`bench_pipeline`) | 15.18 ± 0.17 M msg/s (`matching_engine`) | n/a |
+| matching only, identical real stream | 50.5 ± 0.3 M events/s (`liquibook_compare`) | n/a | 13.25 ± 0.05 M events/s (`liquibook_compare`) |
+| real-file decode + match | 15.26 ± 0.04 M orders/s (`bench_pipeline`) | 15.18 ± 0.17 M msg/s (`matching_engine`) | n/a |
 | real-file decode + match + market data | n/a | 18.1-48.5 M msg/s (`market_manager` family) | n/a |
 
+Matching row: one binary, both books, the identical stream (TSLA, 7044 events, top symbol of `testdata/itch_sample.bin` by executions, pre-market window 03:04 to 08:35). Both books produce identical fills (974 fills, 66858 shares), so the ratio is apples to apples: ~3.8x.
 `n/a` means no comparable binary exists: CppTrader ships no isolated matching-only benchmark, liquibook has no ITCH decoder, this repo has no decode+match+market-data binary.
-`bench_engine` and `pt_order_book` run synthetic in-memory feeds.
-`bench_pipeline` pays a real loopback UDP RX hop that CppTrader's in-process `matching_engine` skips.
+`bench_pipeline` pays a real loopback UDP RX hop and feeds this repo's synthetic wire model. CppTrader's in-process `matching_engine` reads the real file directly.
 
 This repo's design is fixed-arena, no-allocation.
-Matching-only, it is ~250x ± 80x liquibook's allocation-per-order `SimpleOrderBook`.
+Matching-only on the identical real stream, it is ~3.8x liquibook's `OrderBook`. Liquibook's book allocates a `std::multimap` node per resting order, this repo's book is fixed arrays.
 On the real-file path, `bench_pipeline` lands in the same band as CppTrader's `matching_engine`.
 RX, not matching or decode, remains this repo's actual ceiling (see DPDK, below).
 
