@@ -1,7 +1,7 @@
 # QuantCup limit order book, C++
 
-Price time priority matching engine on fixed arrays with a 3 level occupancy bitmap price index.
-Started from [ajtulloch/quantcup-orderbook][upstream].
+Price time priority matching engine on fixed arrays with a 3 level occupancy bitmap price index.\
+Forked from [ajtulloch/quantcup-orderbook](https://github.com/ajtulloch/quantcup-orderbook) and improved
 
 ## Result
 
