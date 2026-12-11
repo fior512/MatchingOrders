@@ -588,6 +588,27 @@ Raw: `step1_maxlive.txt`.
 Result: within run spread, no cost from the capacity checks.
 Raw: `step1_ab.txt`.
 
+Same session re-measure, protocol AB, old = `3ac8d5e` adapter built in a scratch dir with the `meb/CMakeLists.txt` flags, new = `8149dd6`, M msgs/s median (min to max):
+
+| scenario | old | new | gain | verdict |
+|---|---|---|---|---|
+| static | 19.43 (19.40 to 19.61) | 23.81 (22.73 to 24.57) | +23% | VALID |
+| normal | 17.21 (17.15 to 17.27) | 23.76 (23.51 to 24.07) | +38% | VALID |
+| swing-25 | 16.99 (16.73 to 17.08) | 23.06 (22.79 to 23.46) | +36% | VALID |
+| swing-40 | 17.00 (16.94 to 17.09) | 23.39 (23.08 to 23.62) | +38% | VALID |
+| flash-crash | 16.95 (16.75 to 16.99) | 23.35 (22.81 to 23.56) | +38% | VALID |
+
+Raw: `step3_ab.txt`.
+
+Split of the gain into native features and `Emit` codegen:
+
+| item | finding |
+|---|---|
+| old report build | `emitAck` and `execution()` already assign fields into a local `me_report_t` and push by reference, `objdump -d` of the old `.so`: the 2 `memcpy` calls are `std::vector` reallocation, none in the report path |
+| `Emit` codegen split | 0 by construction, the old adapter has no memcpy report to replace, no separate build made |
+| not separable | the gain is the move itself: no `order_slots` layer (32 MB random access on cancel), 1 callback per fill instead of 2 `execution()` calls, no taker and maker bookkeeping in the adapter, native IOC without `cancel(engine_id)` |
+| per item split | not measured, needs per item reimplementation of the old adapter |
+
 ## Reproduce
 
 | item | command or path |
