@@ -1,65 +1,8 @@
 # QuantCup limit order book, C++
 
-Multi-core matching engine, ~500 M orders/s per core, near-linear across shards. Real ITCH-modeled ingestion pipeline checked against a live NASDAQ ITCH file, a standing TCP order-entry gateway, a group-commit WAL for crash recovery, and a DPDK NIC path. CppTrader and liquibook benchmarked locally, both against the same real NASDAQ ITCH file this repo uses.
+Price time priority matching engine on fixed arrays, benchmarked head to head against liquibook on real NASDAQ ITCH data.
 
-Started from the [QuantCup][] problem: upstream ([ajtulloch/quantcup-orderbook][upstream], `winning-cpp-engine` branch) ported the original hand-coded C engine to C++/STL/Boost. Everything past that core engine is new:
-- fixed arrays replacing hot-path STL, Boost dropped entirely
-- multi-core sharding with partitioned producers
-- ITCH-modeled ingestion pipeline (`ingest/`)
-- standing TCP order-entry gateway (`gateway/`)
-- group-commit WAL with crash-recovery testing (`wal/`)
-- DPDK NIC path (`dpdk/`)
-- 3 harness bug fixes
-
-Full methodology, every experiment, and remaining TODO: [PERFORMANCE.md](PERFORMANCE.md).
-
-## Modules
-
-| module | folder | status |
-|---|---|---|
-| engine | `engine/` | done |
-| harness | `harness/` | done |
-| sharding | `sharding/` | done |
-| ingestion | `ingest/` | decode/RX/end-to-end measured |
-| exchange process | `gateway/` | standing TCP order-entry gateway, liveness-tested (13/13 checks) |
-| durability | `wal/` | group-commit WAL, crash-recovery tested |
-| DPDK | `dpdk/`, `tools/itch_traffic_gen.cpp` | real NIC and in-process (`net_ring`) software path measured |
-| CI | `.github/workflows/ci.yml` | Release build + sanitizer (ASan/UBSan) build, both run `test` |
-
-## Current performance
-
-Box: AMD Ryzen 5 7600X, 6C/12T, Zen 4, performance governor. Absolutes swing 10-20% run to run, ratios stable. Full breakdown: PERFORMANCE.md.
-
-| module | measure | upstream | this fork |
-|---|---|---|---|
-| engine only | M orders/s, bench_engine | 5.9 ns/order (~170 M/s) | 503 ± 20 M/s |
-| full pipeline | official score `0.5*(mean+sd)` | 80.53 | 39.85 ± 0.72 |
-| full pipeline | mean batch latency, 10 orders | 111 ns | 59.0ns ± 1.1ns |
-| sharding, matching only | scaling, 1-4 shards | n/a | near-linear, ~155 ± 5 M/s/core |
-| sharding, pipeline | fixed 4-core budget | n/a | 2 shards+2 producers beats 3 shards+1 producer, 1.31x ± 0.01x |
-| sharding, producer ratio | shards/producer and producers/shard sweeps | n/a | 1:1 optimal both directions |
-
-"Full pipeline" here is `score`'s own harness: SPSC queue, timer, engine. Feed is a static in-memory array, not a real wire feed, see Ingestion pipeline below.
-
-## Comparators: CppTrader and liquibook, measured locally
-
-Both cloned and built from source on this box. CppTrader consumes the real ITCH file directly. liquibook has no ITCH decoder, so `tools/liquibook_compare.cpp` decodes the file once and replays one identical event stream into both books back to back, same binary, same loop.
-Full methodology, build notes, and caveats about what each number does/doesn't include: PERFORMANCE.md, "Comparators" section.
-
-| comparison | this repo | CppTrader | liquibook |
-|---|---|---|---|
-| matching only, identical real stream | 50.5 ± 0.3 M events/s (`liquibook_compare`) | n/a | 13.25 ± 0.05 M events/s (`liquibook_compare`) |
-| real-file decode + match | 15.26 ± 0.04 M orders/s (`bench_pipeline`) | 15.18 ± 0.17 M msg/s (`matching_engine`) | n/a |
-| real-file decode + match + market data | n/a | 18.1-48.5 M msg/s (`market_manager` family) | n/a |
-
-Matching row: one binary, both books, the identical stream (TSLA, 7044 events, top symbol of `testdata/itch_sample.bin` by executions, pre-market window 03:04 to 08:35). Both books produce identical fills (974 fills, 66858 shares), so the ratio is apples to apples: ~3.8x.
-`n/a` means no comparable binary exists: CppTrader ships no isolated matching-only benchmark, liquibook has no ITCH decoder, this repo has no decode+match+market-data binary.
-`bench_pipeline` pays a real loopback UDP RX hop and feeds this repo's synthetic wire model. CppTrader's in-process `matching_engine` reads the real file directly.
-
-This repo's design is fixed-arena, no-allocation.
-Matching-only on the identical real stream, it is ~3.8x liquibook's `OrderBook`. Liquibook's book allocates a `std::multimap` node per resting order, this repo's book is fixed arrays.
-On the real-file path, `bench_pipeline` lands in the same band as CppTrader's `matching_engine`.
-RX, not matching or decode, remains this repo's actual ceiling (see DPDK, below).
+Started from the [QuantCup][] problem, upstream is [ajtulloch/quantcup-orderbook][upstream] (`winning-cpp-engine` branch).
 
 ## Build
 
@@ -67,36 +10,132 @@ RX, not matching or decode, remains this repo's actual ceiling (see DPDK, below)
 make
 ```
 
-Wraps `cmake -G Ninja` + `ninja` into `build/`. No Boost dependency. `-DBENCH_NETWORK=OFF` skips every target that opens a real socket.
+Runs `cmake -G Ninja` and `ninja` into `build/`.
+liquibook is resolved in this order: `third_party/liquibook` if present (gitignored), else CMake `FetchContent` of `enewhuis/liquibook` at commit `2427613b32f1667abae68a01df6af9ba8270f8e7` (needs network at configure time).
+Manual clone:
 
-Every target, what it measures, how to run it: [BENCH.md](BENCH.md).
+```
+git clone https://github.com/enewhuis/liquibook third_party/liquibook
+git -C third_party/liquibook checkout 2427613b32f1667abae68a01df6af9ba8270f8e7
+```
 
-Sanitizer build: `cmake -G Ninja -B build-asan -DCMAKE_BUILD_TYPE=Debug && ninja -C build-asan` (ASan+UBSan, no LTO).
+Sample data (gitignored, first 50 MB of the 2019-08-30 NASDAQ ITCH 5.0 day, 4,370,635 messages):
 
-## Threading and scaling
+```
+mkdir -p testdata
+curl -r 0-52428800 -o testdata/itch_sample.gz "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/08302019.NASDAQ_ITCH50.gz"
+zcat testdata/itch_sample.gz > testdata/itch_sample.bin
+```
 
-`OrderBook` is instance-scoped, no lock, not thread-safe shared.
-`score`/`test`/`engine.cpp` use 1 instance via `OrderBook::get()`.
-`shard.h` gives each symbol its own instance, owned by 1 pinned worker, fed through 1 or more `spsc_queue.h` batch lanes.
-Each lane is still SPSC, 1 producer thread max.
-Best ratio is 1 producer thread per shard either direction.
-More shards on 1 producer, or more producers on 1 shard, both cost throughput (see PERFORMANCE.md).
+Run from the repo root:
 
-## Ingestion pipeline
+```
+ninja -C build compare_book compare_e2e compare_test test self_trade_test
+./build/compare_test
+./build/compare_book testdata/itch_sample.bin 64 2
+./build/compare_e2e  testdata/itch_sample.bin 16 2
+./build/test
+./build/self_trade_test
+```
 
-`ingest/itch_wire.h`: ITCH-5.0-modeled binary protocol (type-tagged messages, big-endian fields, stock-locate indirection), sized to this engine's own field widths, not real ITCH's wider price/symbol fields. `bench_ingest`/`bench_ingest_rx`/`bench_pipeline` measure decode alone, RX+decode over real loopback UDP, and the full pipeline (RX -> decode -> live engine) wired together.
+Arguments: `[itch_file] [symbol_count] [cpu]`.
+`compare_test` checks both books give identical fills on 5 hand built cases.
+`test` is the QuantCup correctness harness, `self_trade_test` checks the opt-in self trade hook.
+Sanitizer build: `cmake -G Ninja -B build-asan -DCMAKE_BUILD_TYPE=Debug && ninja -C build-asan`.
 
-| stage | measured as | throughput |
+## Results
+
+Box: AMD Ryzen 5 7600X, pinned to cpu 2.
+3 runs per benchmark, table shows the median of the 3 per run medians.
+`p10` and `p90` are from the run that holds that median.
+
+`compare_book`: book only, top 64 symbols, 2,802,777 events.
+
+| book | ns/event | run range | p10 | p90 | M events/s |
+|---|---|---|---|---|---|
+| quantcup | 4.613 | 4.607 to 4.634 | 4.606 | 4.624 | 216.76 |
+| liquibook | 45.07 | 44.97 to 45.36 | 44.83 | 45.27 | 22.19 |
+| ratio liquibook / quantcup | 9.78 | 9.75 to 9.79 | | | |
+
+`compare_e2e`: raw ITCH bytes to book, top 16 symbols, 4,370,635 messages, 1,247,393 events.
+
+| book | M msg/s | run range | p10 | p90 | M events/s |
+|---|---|---|---|---|---|
+| quantcup | 75.11 | 74.77 to 75.90 | 74.03 | 75.65 | 21.44 |
+| liquibook | 32.14 | 32.01 to 32.25 | 31.55 | 32.39 | 9.17 |
+| ratio quantcup / liquibook | 2.34 | 2.34 to 2.35 | | | |
+
+## Method
+
+- Input: `testdata/itch_sample.bin`, symbols ranked by event count, top N kept.
+- Both books sit behind one `Adapter` interface and receive the same events in the same order.
+- Interleaved passes: 3 warmup passes, then alternating quantcup and liquibook passes until at least 10 passes and 2 s of timed work per book.
+- Statistic: median, p10, p90 over passes (154 to 155 passes in `compare_book`, 35 in `compare_e2e`).
+- Books and fill sinks are reset outside the timer before every pass.
+- Fill hashes are checked after every timed pass, outside the timer.
+- Binary is a Release build (`-O3 -flto`), pinned with `sched_setaffinity`.
+
+`compare_book`:
+
+- Events are built once before timing, order ids are dense per symbol indices into preallocated handle arrays.
+- Timed region is `apply(adapter, event)` over the 64 prebuilt streams.
+- Metric is pass ns divided by event count.
+
+`compare_e2e`:
+
+- Whole file is in memory, timed region walks every length prefixed message.
+- Per message: decode (`ingest/itch_real.h`), locate to book routing, ref to order map, book call.
+- Ref map is the same open addressing `RefMap` for both books.
+- Metric is 4,370,635 divided by pass time, so messages of unselected symbols are paid for too.
+
+Event reconstruction (one `Translator` shared by both binaries):
+
+| ITCH message | event |
+|---|---|
+| A, F | add |
+| D | cancel |
+| X | full cancel of the order |
+| U | cancel plus add on the same side |
+| E, C on a resting order | taker: opposite side IOC order, size is min(executed, remaining), price is the resting price (E) or the C price |
+| P and all other types | ignored |
+
+Taker = add, then cancel of the unfilled remainder.
+
+Gate: per symbol rolling hash over each fill (price, qty), plus fill count and share count, must be identical for both books.
+Any mismatch exits with code 1.
+
+| benchmark | fills | shares | gate hash (all symbols folded) |
+|---|---|---|---|
+| `compare_book` | 2534 | 670456 | `0x9ba475243075e4a3` |
+| `compare_e2e` | 1090 | 231922 | `0x8e2f54fd0a325bb3` |
+
+## Limits
+
+| limit | detail |
+|---|---|
+| few trades | taker events are 0.090% of `compare_book` events (2534) and 0.087% of `compare_e2e` events (1090) |
+| mostly adds and cancels | sample is mostly premarket, results measure add and cancel, not matching |
+| price range | engine price is u16 cents, adds outside [1, 65534] cents (or 0 shares) are skipped: 3 in `compare_book`, 0 in `compare_e2e`, with their dependent events dropped |
+| trade price | engine reports the aggressor limit price as trade price, the liquibook adapter uses the same convention, trade price is not independently verified |
+| IOC | engine has no IOC, taker is add then cancel of the leftover, same for both books |
+| X | treated as a full cancel, partial cancel is not modeled |
+| memory | engine book is ~44 MB static, `compare_e2e` runs 16 symbols |
+| one box | single CPU model, single core, single file |
+
+## Modules
+
+| module | folder | role |
 |---|---|---|
-| decode alone (no syscall) | `bench_ingest` | 1223 M orders/s |
-| RX + decode, real loopback UDP, 32 msgs/datagram, 0 drops | `bench_ingest_rx` | 15.79 ± 0.13 M orders/s |
-| RX + decode + live engine, wired, 32 msgs/datagram, 0 drops | `bench_pipeline` | 15.26 ± 0.04 M orders/s |
-| matching engine alone, for comparison | `bench_engine` | 503 ± 20 M orders/s |
+| engine | `engine/` | order book, QuantCup API (`engine.h`) |
+| harness | `harness/` | QuantCup `score` and `test`, SPSC queue, CPU topology, `self_trade_test` |
+| sharding | `sharding/` | symbol sharded exchange, 1 pinned worker per shard |
+| ingest | `ingest/` | real ITCH 5.0 decoder (`itch_real.h`), modeled wire format (`itch_wire.h`), decode and RX benches |
+| gateway | `gateway/` | TCP order entry process, risk checks, WAL staging |
+| wal | `wal/` | group commit write ahead log with crash replay |
+| compare | `compare/` | head to head harness against liquibook |
 
-RX/syscall cost is the end-to-end ceiling, not decode or matching.
-Matching and decode both sit 1-2 orders of magnitude above the RX floor and never become visible downstream of it.
-DPDK is the correct next lever, not further engine or decode work.
-Full derivation: PERFORMANCE.md.
+Data flow of the gateway process: [DATAFLOW.md](DATAFLOW.md).
+Engine changes: [PERFORMANCE.md](PERFORMANCE.md).
 
 [QuantCup]: http://www.quantcup.org/home/spec
 [upstream]: https://github.com/ajtulloch/quantcup-orderbook
