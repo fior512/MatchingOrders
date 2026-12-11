@@ -99,6 +99,7 @@ flowchart TD
 | Field | Wire encoding |
 |---|---|
 | frame | u16 BE length (covers type + payload) then type byte then payload, big-endian, matches gateway_wire.h |
+| price | u16 on the wire and in ExecReport, so the gateway only carries prices up to 65535, the engine ladder holds [1, 262142] (t_price u32) |
 | Session.sendBuf | appended first, drained by send(), never dropped on a slow client, grows until the socket catches up or the client disconnects |
 
 ## 3. Risk gate and WAL staging
@@ -154,7 +155,7 @@ Source: wal/wal.h, Wal::commit() / Wal::replay().
 Logs commands, never executions.
 Matching is fully deterministic: fixed arena, monotonic order id, FIFO per price level, no clock or RNG in the matching path.
 Replaying the same command sequence into a fresh book reproduces it exactly.
-One write() plus one fdatasync() per batch, not per order, is the difference between roughly 10^3 and 10^6 orders/s.
+One write() plus one fdatasync() per batch, not per order.
 
 ```mermaid
 flowchart TD
@@ -215,8 +216,8 @@ flowchart TD
   subgraph worker2["shard worker thread, pinned core, run() loop"]
     ring -->|"acquire load on producer_pos_,<br/>consume() copies up to kBatchSize Commands"| dispatch2{"Command.type"}
     dispatch2 -->|"Add"| dolimit[["OrderBook::limit(order)<br/>section 6"]]
-    dispatch2 -->|"Cancel"| docancel["OrderBook::cancel(orderid):<br/>lazy, size_[id] = 0"]
-    dispatch2 -->|"Reset"| doreset["OrderBook::initialize():<br/>only for fixed-feed replay benches, unused by gateway.cpp"]
+    dispatch2 -->|"Cancel"| docancel["OrderBook::cancel(orderid):<br/>size_[id] = 0, level live count and index<br/>updated by tracked variants (section 6)"]
+    dispatch2 -->|"Reset"| doreset["OrderBook::initialize():<br/>unused by gateway.cpp"]
     dolimit --> processed[("processed_: atomic uint64,<br/>release store after each drained batch")]
     docancel --> processed
     doreset --> processed
@@ -227,58 +228,92 @@ flowchart TD
 
 | Constant | Value | Why |
 |---|---|---|
-| kBatchSize | 256 | per-message SPSC traffic was a measured cost in the original harness, this amortizes it across N shards and lanes |
-| kQueueCapacity | 2^21 | holds tens of full-feed replays queued at once for matching-only benchmark preload, costs virtual memory, not touched pages |
+| kBatchSize | 256 | amortizes per-message SPSC traffic across N shards and lanes |
+| kQueueCapacity | 2^21 | holds tens of full-feed replays queued at once, costs virtual memory, not touched pages |
 
 ## 6. Matching engine internals: price-time priority
 
-Source: engine/order_book.cpp, OrderBook::limit().
-Flat arrays indexed by price and by order id, not a tree or a heap.
-askMin_ / bidMax_ are running pointers into the opposing ladder, so a match starts scanning exactly where the last one left off.
-Cancellation is one store: lazy, the entry stays FIFO-linked and is skipped when its size is zero.
+Source: engine/order_book.h, engine/order_book.cpp, engine/level_index.h, OrderBook::limit() / cancel().
+Flat arrays indexed by price and by order id, plus a LevelIndex that answers "best live price level" per side.
+`BasicOrderBook<LevelIndex>` is a template: the variant is fixed at compile time (`-DOB_LEVEL_INDEX=<variant>`, default `flat_scan`), `OrderBook` is the alias of the default.
+Cancellation is lazy: the entry stays FIFO-linked and is skipped when its size is zero.
+Per-variant measurements: [PERFORMANCE.md](PERFORMANCE.md) section (a).
+
+Key flip: one key space for both sides, best level = largest key, key 0 = no level.
+
+| side | key | best |
+|---|---|---|
+| bid | price | highest price |
+| ask | kMaxPrice - price | lowest price |
+
+`KeyOf<side>` is an involution, so it also maps key back to price.
 
 ```mermaid
 flowchart TD
-  inorder["t_order: symbol, trader, side, price, size"]
+  inorder["t_order: symbol, trader, side, price u32, size"]
   inorder --> sidecheck{"side"}
+  sidecheck -->|"0, buy: Execute bid, match against ask_"| limitkey
+  sidecheck -->|"1, sell: Execute ask, match against bid_"| limitkey
+  limitkey["limit_key = KeyOf(price) on the resting side, at least 1"]
 
-  sidecheck -->|"0, buy: match against ask_ ladder"| askwalk["p = askMin_; walk ask_.level[p] upward<br/>while p at most incoming price"]
-  sidecheck -->|"1, sell: match against bid_ ladder"| bidwalk["p = bidMax_; walk bid_.level[p] downward<br/>while p at least incoming price"]
-
-  askwalk --> levelentry["Level{head, tail}: FIFO of live order ids<br/>at this price, 8 bytes, head/tail interleaved<br/>so 8 consecutive levels share 1 cache line"]
-  bidwalk --> levelentry
+  limitkey --> nextq{"key = index.Next(levels, limit_key)<br/>key at least limit_key"}
+  nextq -->|"no level crosses"| rest
+  nextq -->|"yes: p = KeyOf(key)"| levelentry["Level at p: head, tail<br/>(PlainLevel 8 bytes, CountedLevel 16 bytes<br/>with live count)"]
 
   levelentry --> walkfifo["walk id = head, then id = next_[id]<br/>(uint32 arena arrays: size_[], trader_[], next_[])"]
   walkfifo --> stpcheck{{"s_selfTradeCheck(incoming.trader, resting.trader)<br/>static fn pointer, opt-in, gateway.cpp sets it<br/>to compare the 4 trader bytes (== session fd)"}}
-  stpcheck -->|"true: prevent"| stpcancel["size_[id] = 0 -- same as an explicit<br/>cancel, no fill, no notification to that session"]
+  stpcheck -->|"true: prevent"| stpcancel["size_[id] = 0, live count decremented (tracked)<br/>no fill, no notification to that session"]
   stpcheck -->|"false or unset (default)"| fillcheck{"resting size vs remaining incoming size"}
   stpcancel --> fillcheck
 
-  fillcheck -->|"resting size under remaining: entry fully consumed"| execa["executeTrade(): full resting fill"]
-  execa --> advance2["remaining -= resting size; id = next_[id];<br/>continue walking this level or the next price"]
-  advance2 --> walkfifo
+  fillcheck -->|"resting size under remaining: fully consumed"| execa["executeTrade(price = resting price p)"]
+  execa --> consume["tracked: live -= 1, size_[id] = 0<br/>remaining -= resting size; id = next_[id]"]
+  consume --> walkfifo
+  walkfifo -->|"id == 0: level exhausted"| settle0["SettleLevel(next_head = 0):<br/>tracked: head = tail = 0, index.Erase(key)<br/>implicit: head = 0, tail = 0"]
+  settle0 --> nextq
 
-  fillcheck -->|"resting size at least remaining: incoming fully filled"| execb["executeTrade(): incoming fully filled<br/>at this entry, resting may partially remain"]
+  fillcheck -->|"resting size at least remaining: incoming fully filled"| execb["executeTrade(price = resting price p)"]
   execb --> partial{"resting size over remaining"}
-  partial -->|"yes"| shrink["size_[id] -= remaining -- entry stays,<br/>partially filled"]
-  partial -->|"no"| consume2["id = next_[id] -- entry fully consumed"]
-  shrink --> updatemin["askMin_ or bidMax_ = current price;<br/>return new curOrderID_"]
-  consume2 --> updatemin
+  partial -->|"yes"| shrink["size_[id] -= remaining, entry stays"]
+  partial -->|"no"| consume2["tracked: live -= 1, size_[id] = 0<br/>id = next_[id]"]
+  shrink --> settle1["SettleLevel(next_head = id):<br/>tracked: live == 0 drops the level from the index<br/>else head = id"]
+  consume2 --> settle1
+  settle1 --> done(["return ++curOrderID_"])
 
-  askwalk -->|"level exhausted, no cross left"| rest1["remainder rests: id = ++curOrderID_;<br/>size_[id]=size; trader_[id]=trader;<br/>appendOrder(bid_, price, id)"]
-  bidwalk -->|"level exhausted, no cross left"| rest2["remainder rests: appendOrder(ask_, price, id)"]
-  rest1 --> touched["appendOrder(): tail-append to the FIFO;<br/>on empty-to-non-empty, record price in<br/>touched[] so next initialize() resets only<br/>the levels this run actually dirtied"]
-  rest2 --> touched
+  rest["remainder rests: id = ++curOrderID_;<br/>size_[id] = size; trader_[id] = trader"]
+  rest --> append["AppendOrder(own ladder, price, id):<br/>tail append to the FIFO"]
+  append --> touched["empty level: record price in touched[]<br/>so initialize() resets only dirtied levels"]
+  append --> indexins["tracked: slot_[id] = price | ask bit,<br/>live += 1, index.Insert(KeyOf(price)) when live was 0<br/>implicit: index.Insert(key) raises best_key"]
 
   execa -->|"symbol, buyTrader, sellTrader, price, size"| exectrade2["executeTrade(): 2 calls to execution(),<br/>side 0 = buy report, side 1 = sell report"]
   execb --> exectrade2
 ```
 
-| Data structure | Shape | Sizing |
+LevelIndex contract: `Reset()`, `Insert(key)`, `Erase(key)`, `Max()`, `Next<side>(levels, limit_key)`.
+`Next` returns the largest live key, the caller crosses iff `Next >= limit_key`.
+
+| membership | variants | `Next` | cancel |
+|---|---|---|---|
+| implicit | `flat_scan` | walks `best_key` down tick by tick over levels with `head == 0`, stores the new bound | `size_[id] = 0` only |
+| tracked | `bitmap3`, `sorted_vector`, `root_range`, `rbtree`, `root_eytzinger`, `root_eytzinger_prefetch`, `root_tern_global`, `root_tern_subtree`, `root_tern_global_branchy`, `root_stree16` | equals `Max()` | `size_[id] = 0`, `slot_[id]` finds the level, `live` decrement, `index.Erase(key)` when `live` reaches 0 |
+
+| variant | `KeyIndex` structure |
+|---|---|
+| `flat_scan` | one `best_key` upper bound |
+| `bitmap3` | 3 level bitmap of 64 bit words (`l2` 1 word, `l1` 64, `l0` 4096), `Max` = 3 `lzcnt` |
+| `sorted_vector` | ascending `uint32` keys, best at the end |
+| `root_range` and 6 `root_*` variants | 2 level B+tree: blocks of 32 sorted keys, top array of block minimums searched by a `TopSearch` structure (`engine/top_search.h`) |
+| `rbtree` | `std::set<uint32_t>` |
+
+| data structure | shape | sizing |
 |---|---|---|
-| size_[] / trader_[] / next_[] | parallel flat C arrays, indexed by order id | kMaxNumOrders = 2,000,000 per symbol, about 33 MB per book |
-| bid_.level[] / ask_.level[] | Level{head,tail} per price, indexed directly by price | kMaxPrice + 1 entries, kMaxPrice = 65535 |
+| size_[] / trader_[] / next_[] / slot_[] | parallel flat C arrays indexed by order id, `slot_` written by tracked variants only | kMaxNumOrders = 2,000,000 per symbol, 4 bytes per element for `size_`, `next_`, `slot_` |
+| bid_.level[] / ask_.level[] | `PlainLevel{head, tail}` (implicit) or `CountedLevel{head, tail, live, pad}` (tracked) per price, indexed directly by price | kNumPricePoints = 262144 entries, usable prices [1, kMaxPrice - 1], kMaxPrice = kNumPricePoints - 1 (empty ask sentinel) |
+| bid_.index / ask_.index | `KeyIndex<LevelIndex>` per side | per variant |
 | touched[] / nTouched | levels dirtied this run, reset lazily instead of a full ladder memset | sized to kMaxNumOrders, unconditionally safe |
+
+Audit queries: `BestBid()` (empty = 0), `BestAsk()` (empty = kMaxPrice), `DepthAt(price, side)`.
+Tracked variants read `KeyOf(index.Max())`, `flat_scan` scans down from `best_key` with `levelHasLive`.
 
 ## 7. Execution report path: crossing the thread boundary
 
@@ -296,7 +331,7 @@ flowchart TD
     buildrep --> pushloop{{"gOutbound.push(rep): Vyukov SPSC,<br/>per-slot seq atomic, spin_pause() and retry<br/>on full rather than block"}}
   end
 
-  pushloop --> outq[("gOutbound: SpscQueue of ExecReport,<br/>capacity 65,536 -- raised from 4,096 after<br/>profiling showed the producer-side spin-yield<br/>at 22.7% of syscall time under load")]
+  pushloop --> outq[("gOutbound: SpscQueue of ExecReport,<br/>capacity 65,536")]
 
   subgraph gwside["gateway thread"]
     outq -->|"pop(), up to 8192 per epoll iteration"| drainfn["drainExecutions()"]
@@ -482,51 +517,67 @@ bool Shard::drainLane(Lane& lane, Command* buf) {
 }
 ```
 
-### 8.5 Matching engine: price-time limit() (order_book.cpp)
+### 8.5 Matching engine: price-time Execute() (order_book.cpp)
 
 ```cpp
-// askMin_ only ever moves forward across a run: a filled level is never
-// revisited, so the amortized cost of N incoming orders against the same
-// side is bounded by the number of distinct price levels crossed, not N
-// times the ladder size.
-t_orderid OrderBook::limit(const t_order& order) {
-  const t_price price = order.price;
-  t_size remaining = order.size;
+// Next() returns the best live key at or above limit_key (tracked: Max(),
+// flat_scan: walks empty ticks down from best_key). A level is dropped from
+// the index by SettleLevel() as soon as it holds no live order.
+template <LevelIndex c_index>
+template <Side c_side>
+t_orderid BasicOrderBook<c_index>::Execute(const t_order& order) {
+  constexpr Side c_resting = c_side == Side::bid ? Side::ask : Side::bid;
+  SideLadder& book = c_side == Side::bid ? ask_ : bid_;   // matched ladder
+  SideLadder& own  = c_side == Side::bid ? bid_ : ask_;   // rests here
 
-  if (order.side == 0) {                       // buy: match against ask_ ladder
-    uint32_t p = askMin_;
-    while (p <= price && p < kMaxPrice) {
-      Level& lvl = ask_.level[p];
-      uint32_t id = lvl.head;
-      while (id != 0) {
-        if (s_selfTradeCheck && s_selfTradeCheck(order.trader, trader_[id]))
-          size_[id] = 0;                       // lazy-cancel the resting side instead of filling it
+  const uint32_t price_key = KeyOf<c_resting>(order.price);
+  const uint32_t limit_key = price_key != 0 ? price_key : 1;
+  t_size orderSize = order.size;
 
-        const uint32_t sz = size_[id];
-        if (sz < remaining) {
-          executeTrade(order.symbol, order.trader, trader_[id], price, sz);
-          remaining -= sz;
-          id = next_[id];                      // this resting entry is fully consumed
-        } else {
-          executeTrade(order.symbol, order.trader, trader_[id], price, remaining);
-          if (sz > remaining) size_[id] = sz - remaining;   // resting entry survives, shrunk
-          else                id = next_[id];               // resting entry fully consumed too
-          lvl.head = id;
-          askMin_ = p;
-          return ++curOrderID_;                // incoming order fully filled, done
-        }
+  for (;;) {
+    const uint32_t key = book.index.template Next<c_resting>(book.level, limit_key);
+    if (key < limit_key) break;                            // nothing crosses
+
+    const t_price p = KeyOf<c_resting>(key);               // trade price = resting price
+    Level& lvl = book.level[p];
+    uint32_t id = lvl.head;
+    while (id != 0) {
+      if (s_selfTradeCheck != nullptr && s_selfTradeCheck(order.trader, trader_[id])) {
+        if constexpr (c_tracked) lvl.live -= size_[id] != 0;
+        size_[id] = 0;                                     // lazy-cancel the resting side
       }
-      lvl.head = lvl.tail = 0;                 // level exhausted
-      ++p;
+      const uint32_t sz = size_[id];
+      if (sz < orderSize) {                                // resting entry fully consumed
+        executeTrade(order.symbol, order.trader, trader_[id], p, sz);   // sides swapped for Side::ask
+        orderSize -= sz;
+        if constexpr (c_tracked) { lvl.live -= sz != 0; size_[id] = 0; }
+        id = next_[id];
+      } else {                                             // incoming order fully filled
+        executeTrade(order.symbol, order.trader, trader_[id], p, orderSize);
+        if (sz > orderSize) size_[id] = sz - orderSize;    // resting entry survives, shrunk
+        else { if constexpr (c_tracked) { lvl.live -= sz != 0; size_[id] = 0; } id = next_[id]; }
+        SettleLevel(book, lvl, key, id);
+        return ++curOrderID_;
+      }
     }
-    askMin_ = p;
-    const uint32_t id = ++curOrderID_;          // remainder rests on the bid side
-    size_[id] = remaining; trader_[id] = order.trader;
-    appendOrder(bid_, price, id);
-    if (bidMax_ < price) bidMax_ = price;
-    return id;
+    SettleLevel(book, lvl, key, 0);                        // level exhausted
   }
-  // side == 1 (sell): symmetric walk down from bidMax_ against bid_, omitted here
+
+  const uint32_t id = ++curOrderID_;                       // remainder rests on own side
+  size_[id] = orderSize; trader_[id] = order.trader;
+  AppendOrder<c_side>(own, order.price, id);               // tracked: live++, Insert on first live order
+  return id;
+}
+
+template <LevelIndex c_index>
+void BasicOrderBook<c_index>::SettleLevel(SideLadder& ladder, Level& lvl, uint32_t key, uint32_t next_head) {
+  if constexpr (c_tracked) {
+    if (lvl.live == 0) { lvl.head = 0; lvl.tail = 0; ladder.index.Erase(key); return; }
+    lvl.head = next_head;
+  } else {
+    lvl.head = next_head;
+    if (next_head == 0) lvl.tail = 0;
+  }
 }
 ```
 

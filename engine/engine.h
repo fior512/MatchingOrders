@@ -16,4 +16,11 @@ void cancel(t_orderid orderid);
 
 void execution(t_execution exec);
 
+// Audit queries, see OrderBook::BestBid/BestAsk/DepthAt for sentinels.
+t_price bestBid();
+
+t_price bestAsk();
+
+uint64_t depthAt(t_price price, uint8_t side);
+
 #endif  // ENGINE_H_
