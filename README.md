@@ -105,7 +105,8 @@ Tests from the repo root: `test`, `self_trade_test`, `query_test`, `level_index_
 |---|---|
 | clock | governor `powersave`, single box, seed 23 |
 | price | ticks [1, 262142] |
-| order ids | 2,000,000 per book until `initialize()` |
+| order ids | 2,000,000 rests per book until `initialize()`, then `failLoud` aborts |
+| resting orders | 65,535 per book (`kMaxLiveOrders`), `failLoud` aborts beyond, a client id already resting also aborts |
 | memory | 72,455,240 bytes per `bitmap3` book plus 2 MB client id map when native ops are used |
 
 [QuantCup]: http://www.quantcup.org/home/spec

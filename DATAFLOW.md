@@ -315,6 +315,38 @@ LevelIndex contract: `Reset()`, `Insert(key)`, `Erase(key)`, `Max()`, `Next<side
 Audit queries: `BestBid()` (empty = 0), `BestAsk()` (empty = kMaxPrice), `DepthAt(price, side)`.
 Tracked variants read `KeyOf(index.Max())`, `flat_scan` scans down from `best_key` with `levelHasLive`.
 
+### 6.1 Native path (meb adapter)
+
+Source: `engine/order_flow.h`, `engine/client_map.h`, `engine/order_book_impl.h`, `meb/adapter.cpp`.
+Same `Match` loop as `limit()`, the `Taker` policy differs: `LegacyTaker` calls `execution()`, `NativeTaker<Sink>` emits `OB::Report` through `Sink::Emit`.
+Never mixed with `limit()` and `cancel()` on one book (`InitializeNative` instead of `initialize`).
+
+| file | content |
+|---|---|
+| `order_flow.h` | `Side`, `Tif`, `Order`, `ReportType`, `Report` (64 B, field for field `me_report_t`) |
+| `client_map.h` | `ClientMap`: resting client id to arena slot, open addressing, backward shift erase, load at most 1/2, `failLoud` on overflow or duplicate key |
+| `order_book_impl.h` | `NewOrder`, `Cancel`, `Modify`, `MatchNative`, `RestNative`, `RemoveResting` |
+| `meb/adapter.cpp` | `engine_on_*` forward to the book, `TransportSink::Emit` copies `Report` to `me_report_t` and pushes, `engine_prebuild` marshals `Order` before the timed window |
+
+```mermaid
+flowchart TD
+  neworder["NewOrder(order, sink)"] --> ack["Emit order_ack"]
+  ack --> matchn["MatchNative: Emit trade per fill,<br/>client_map.Erase(maker) when consumed"]
+  matchn --> remain{"remaining"}
+  remain -->|"0"| fin(["return"])
+  remain -->|"over 0, gtc"| restn["RestNative: id = ++curOrderID_, client_id_[id],<br/>AppendOrder, client_map.Insert"]
+  remain -->|"over 0, ioc"| iocres["Emit cancel_ack, qty = remaining"]
+  restn -->|"arena full, map full, id already resting"| dead(["failLoud: abort"])
+
+  cancelop["Cancel(sequence, client_id, sink)"] --> findc{"client_map.Find"}
+  findc -->|"absent"| crej["Emit cancel_reject"]
+  findc -->|"present"| rmc["RemoveResting, EraseAt, Emit cancel_ack"]
+
+  modifyop["Modify(order, sink)"] --> findm{"Find, price in range"}
+  findm -->|"no"| mrej["Emit modify_reject"]
+  findm -->|"yes"| rmm["RemoveResting, EraseAt, MatchNative, RestNative of remainder, Emit modify_ack"]
+```
+
 ## 7. Execution report path: crossing the thread boundary
 
 Source: gateway.cpp, execution() / ExecReport / gOutbound.
