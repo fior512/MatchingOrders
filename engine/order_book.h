@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "client_map.h"
 #include "level_index.h"
+#include "order_flow.h"
 #include "types.h"
 
 // Compile definition picks the default variant: -DOB_LEVEL_INDEX=bitmap3
@@ -31,11 +33,32 @@ class BasicOrderBook {
 
   void initialize();
 
+  // initialize() + client id map for up to max_live_count resting orders.
+  // Native ops only, never mixed with limit()/cancel() on one book.
+  void InitializeNative(uint32_t max_live_count = kMaxLiveOrders);
+
   void shutdown();
 
+  // Legacy QuantCup path: dense internal ids, execution() callback.
   t_orderid limit(const t_order& order);
 
   void cancel(t_orderid orderid);
+
+  // Native path, Sink::Emit(const Report&) per report. Definitions: order_book_impl.h.
+  // NewOrder: order_ack, trades, ioc residual -> cancel_ack. Aborts (failLoud) if the gtc
+  // residual finds no room (live count > max_live_count) or client_id is already resting:
+  // the API defines no reject for either. Ids are recycled, rests per run are unbounded.
+  template <typename Sink>
+  void NewOrder(const Order& order, Sink& sink);
+
+  // cancel_ack or cancel_reject (id not resting)
+  template <typename Sink>
+  void Cancel(uint64_t sequence, uint64_t client_id, Sink& sink);
+
+  // cancel + reinsert (loses priority): trades, modify_ack. modify_reject if the id is
+  // not resting or the price is out of range.
+  template <typename Sink>
+  void Modify(const Order& order, Sink& sink);
 
   // Cold audit queries. Empty book: BestBid() == 0, BestAsk() == kMaxPrice.
   // side: 0 bid, 1 ask.
@@ -52,6 +75,8 @@ class BasicOrderBook {
  private:
   static constexpr Membership c_membership = LEVEL_INDEX_RECIPE[size_t(c_index)].membership;
   static constexpr bool c_tracked = c_membership == Membership::tracked;
+
+  static_assert((size_t(1) << ClientMap::CapacityLog2(kMaxLiveOrders)) >= 2 * size_t(kMaxLiveOrders), "map load <= 1/2");
 
   // slot_[id] = price | side bit, so cancel finds its level (tracked only)
   static constexpr uint32_t SLOT_ASK_BIT = 1u << 31;
@@ -81,12 +106,53 @@ class BasicOrderBook {
     uint32_t nTouched;
   };
 
-  // c_side: side of the incoming order, rests on that ladder, matches the other
+  // Match loop is shared, the Taker policy supplies the fill and self-trade behavior.
+  struct LegacyTaker {
+    static constexpr bool c_native = false;
+    const t_order& order;
+
+    template <Side c_side>
+    void Fill(BasicOrderBook& book, uint32_t maker_id, t_price price, t_size size, bool maker_consumed);
+  };
+
+  template <typename Sink>
+  struct NativeTaker {
+    static constexpr bool c_native = true;
+    const Order& order;
+    Sink& sink;
+
+    template <Side c_side>
+    void Fill(BasicOrderBook& book, uint32_t maker_id, t_price price, t_size size, bool maker_consumed);
+  };
+
+  // c_side: side of the incoming order, matches the other ladder. Returns unfilled qty.
+  template <Side c_side, typename Taker>
+  uint32_t Match(Taker& taker, t_price price, uint32_t size);
+
+  // legacy: always allocates the taker slot, rests the remainder
   template <Side c_side>
   t_orderid Execute(const t_order& order);
 
+  template <Side c_side, typename Sink>
+  uint32_t MatchNative(const Order& order, Sink& sink);
+
+  // rests qty on the own ladder + map, aborts if the map is full
   template <Side c_side>
+  void RestNative(const Order& order, uint32_t qty);
+
+  // unlinks the order from its FIFO, frees its id, level count for tracked. Map entry stays for the caller
+  void RemoveResting(const ClientMap::Entry& entry);
+
+  template <Side c_side, typename Sink>
+  void ModifyOn(const Order& order, Sink& sink);
+
+  // c_flow native: no touched[] record (levels are bulk reset by InitializeNative, rests are not bounded by ids)
+  template <Flow c_flow, Side c_side>
   void AppendOrder(SideLadder& ladder, t_price price, uint32_t id);
+
+  // native ids: LIFO free list chained through next_[], bump curOrderID_ when empty
+  uint32_t AllocId();
+  void FreeId(uint32_t id);
 
   // level list head after a fill, drop the level from the index when empty
   void SettleLevel(SideLadder& ladder, Level& lvl, uint32_t key, uint32_t next_head);
@@ -105,13 +171,17 @@ class BasicOrderBook {
 
   uint32_t size_[kMaxNumOrders];
   Field trader_[kMaxNumOrders];
+  uint64_t client_id_[kMaxNumOrders];  // native path only
   uint32_t next_[kMaxNumOrders];
+  uint32_t prev_[kMaxNumOrders];  // native path only
   uint32_t slot_[kMaxNumOrders];
 
   SideLadder bid_;
   SideLadder ask_;
 
+  ClientMap client_map_;
   uint32_t curOrderID_;
+  uint32_t free_head_;  // native free id list, 0 = empty
 };
 
 using OrderBook = BasicOrderBook<LevelIndex::OB_LEVEL_INDEX>;
