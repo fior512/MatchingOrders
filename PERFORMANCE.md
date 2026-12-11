@@ -12,14 +12,35 @@ Every table names its protocol.
 | INSTR | `meb_adapter_root_range_stats.so` (`-DOB_TOP_STATS`), 1 process per scenario, bid and ask index counters summed |
 | COMPARE | `compare_book` and `compare_e2e`, cpu 2, 3 runs, median of the 3 run medians |
 | PROFILE | `perf record -F 4999 -g` on `harness --mode perf`, baseline engine |
+| AB | `harness --mode perf`, 5 runs per cell, old and new `.so` alternating, median, raw min and max kept |
 
 Scenarios: `static`, `normal`, `swing-25`, `swing-40`, `flash-crash`.
 Worst is the lowest scenario median.
 
 ## Full challenge
 
-Protocol FULL, one session, engines run back to back, 2026-12-11.
-Default engine `bitmap3`, every scenario VALID with hash PASS and audit PASS.
+Protocol FULL, one session, engines run back to back, 2026-12-11 20:56 to 21:14, governor `powersave`, idle box.
+Engine = default `build/meb_adapter.so` at `5620ebd`, every scenario VALID with hash PASS and audit PASS for every engine.
+
+| engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
+|---|---|---|---|---|---|---|
+| this repo (`bitmap3`) | 31.70 +- 1.33 | 32.06 +- 0.98 | 31.05 +- 1.34 | 31.22 +- 0.51 | 30.54 +- 0.56 | 30.54 (flash-crash) |
+| lcv3 | 19.96 +- 0.62 | 16.99 +- 0.13 | 16.85 +- 0.26 | 17.22 +- 0.66 | 17.49 +- 0.48 | 16.85 (swing-25) |
+| llc993 | 19.51 +- 0.61 | 14.94 +- 1.40 | 14.24 +- 0.16 | 14.73 +- 0.09 | 15.48 +- 1.19 | 14.24 (swing-25) |
+| cpp_orderbook | 14.07 +- 0.05 | 13.37 +- 0.12 | 13.34 +- 0.11 | 13.43 +- 0.18 | 13.68 +- 0.18 | 13.34 (swing-25) |
+| cpptrader | 13.36 +- 0.59 | 12.26 +- 0.11 | 12.27 +- 0.06 | 13.73 +- 0.46 | 14.35 +- 0.47 | 12.26 (normal) |
+
+Separate row, ASYMMETRIC (engine owned report ring, no comparator supplies a transport), `build/meb_adapter_transport.so`, same session:
+
+| engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
+|---|---|---|---|---|---|---|
+| this repo + custom transport | 55.36 +- 0.68 | 51.06 +- 0.76 | 49.06 +- 1.08 | 49.46 +- 1.41 | 47.42 +- 2.99 | 47.42 (flash-crash) |
+
+Values are median +- sd over 10 runs.
+Trades per scenario, identical for every engine: 827, 62474, 66908, 68803, 70178.
+Raw: `step5_ours.txt`, `step5_lcv3.txt`, `step5_llc993.txt`, `step5_cpp_orderbook.txt`, `step5_cpptrader.txt`, `step5_ours_transport.txt`, `step5_header.txt` (scratchpad, not tracked).
+
+Previous FULL session, this repo before the native move:
 
 | engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
 |---|---|---|---|---|---|---|
@@ -27,9 +48,6 @@ Default engine `bitmap3`, every scenario VALID with hash PASS and audit PASS.
 | llc993 | 19.60 +- 0.19 | 14.98 +- 0.22 | 14.29 +- 0.99 | 14.77 +- 1.08 | 15.69 +- 0.37 | 14.29 (swing-25) |
 | cpp_orderbook | 14.11 +- 0.07 | 13.38 +- 0.70 | 13.34 +- 0.07 | 13.45 +- 0.15 | 13.70 +- 0.71 | 13.34 (swing-25) |
 | cpptrader | 13.35 +- 0.06 | 12.27 +- 0.11 | 12.34 +- 0.11 | 12.64 +- 0.41 | 13.04 +- 0.10 | 12.27 (normal) |
-
-Values are median +- sd over 10 runs.
-Trades per scenario, identical for every engine: 827, 62474, 66908, 68803, 70178.
 
 Earlier FULL session, engine before the LevelIndex refactor (flat tick walk), plus comparators:
 
@@ -339,8 +357,10 @@ Largest `block_count` in INSTR is 54 (`swing-25`), average 1.50 to 18.78.
 | `BestBid`, `BestAsk`, `DepthAt` queries | benchmark state audit probes the book | audit 192/192, `query_test` PASS | yes | `engine/engine.h` |
 | per level live count, index of live levels, `slot_[id]` | tick walk was 99.7% of `limit()` in the PROFILE | section (a) SCREEN | yes, for tracked variants | `BasicOrderBook<LevelIndex>` |
 | book as `BasicOrderBook<LevelIndex>` template, variant per `.so` | one compile time variant per build, no runtime dispatch | 11 variants conformant | yes | `engine/order_book.h`, `meb/CMakeLists.txt` |
-| `kMaxNumOrders` 2,000,000 per book | gateway order count never resets and exhausted the previous 101000 in about 10 s at real load | about 197 s runway at that load, `sizeof` book 52 to 67 MB | yes | `engine/constants.h` |
+| `kMaxNumOrders` 2,000,000 per book, legacy path only after id recycling | gateway order count never resets and exhausted the previous 101000 in about 10 s at real load | about 197 s runway at that load, `sizeof` book 52 to 67 MB | yes | `engine/constants.h` |
 | `kMaxLiveOrders` 65535, used by `compare/` only | exclude books whose live count exceeds the compare model | `compare_*` excludes such symbols | yes | `engine/constants.h` |
+| native path: `order_flow.h`, `client_map.h`, `order_book_impl.h`, `Sink::Emit` reports | IOC, client id map, reports and rejects are engine work, adapter only forwards | section (g) | yes | `engine/` |
+| `ClientMap` sized from `max_live_count` (default `kMaxLiveOrders`), `failLoud` on overflow, on a resting duplicate client id, on a full arena | the previous residual `cancel_ack` and entry overwrite hid a lost or orphaned order | AB neutral, `native_ops_test` `fail loud` cases PASS | yes | `engine/client_map.h`, `engine/order_book_impl.h` |
 
 ## (d) Head to head against liquibook
 
@@ -435,6 +455,205 @@ p10 and p90 are from the run that holds the median.
 | `TernBinTop::ChooseSplit` missing `++tern_levels` | top stage | `FAIL top tern_global N=33 build Find(122936) ref=16 got=15`, also `tern_subtree`, `tern_global_branchy` |
 | `RootRange::CloseTop` without `RebuildTop` | keyindex stage | `FAIL root_eytzinger keyindex op=127048 FindTop(234653) ref=693 got=694`, also `root_tern_global`, `root_stree16` |
 | same bug, book streams only (`--book-only`) | none | release build segfaults in `Erase` `memmove` (`ASSUME` violated), no divergence line |
+
+## (f) Where the gain comes from
+
+Tables of this section were measured on the adapter before the native move (`3ac8d5e`): `order_slots` layer in the adapter, reports built by the adapter.
+Section (g) has the engine after the move.
+
+Protocol: proxy `.so` dlopens the engine and counts the matcher thread with `perf_event_open`, user mode, window = first `engine_on_*` call to `engine_flush`, audit probes excluded, median of 3, no multiplexing.
+Zen 4 has no LLC events, cache columns use `ls_any_fills_from_sys`.
+Null transport = harness `push` replaced by a counting no-op, runs INVALID, attribution only.
+Raw: `perf_gain_analysis.txt` (scratchpad, not tracked).
+
+### lcv3 on this box
+
+| item | value |
+|---|---|
+| source | lc-lukaszczerwinski/public at `f956a09`, built with its meb `build.sh`, `-O3 -march=native`, no ARM stand-in needed |
+| static | 18.5 M/s, VALID |
+| normal | 17.2 to 17.3 M/s, VALID |
+| swing-25 | 17.1 M/s, VALID |
+| protocol | direct harness runs, not FULL |
+
+lcv3 ties this repo on this box.
+The published 9.25 is Graviton4.
+
+### Counters per message, normal
+
+| engine | M/s | cycles | instr | IPC | branches | br miss | L1D miss | L2 fill | L3 fill | DRAM fill | cycles, null transport |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| this repo | 17.26 | 224 | 136 | 0.61 | 23.9 | 0.24 | 5.2 | 2.0 | 1.38 | 0.41 | 72 |
+| lcv3 | 17.18 | 279 | 292 | 1.05 | 69 | 1.43 | 6.7 | 2.4 | 2.45 | 0.30 | 131 |
+| llc993 | 15.05 | 317 | 753 | 2.38 | 130 | 1.34 | 6.0 | 3.3 | 1.18 | 0.00 | 225 |
+| cpp_orderbook | 13.29 | 359 | 427 | 1.19 | 92 | 1.06 | 6.4 | 2.8 | 1.68 | 0.35 | 180 |
+
+This repo runs in 2 regimes: about 20.7 M/s (224 cycles per message) and about 17.2 M/s (about 270).
+The table row is the fast regime.
+Page faults in the window: 1308 for this repo, 36 to 354 for the others.
+
+### Counters per message, swing-25
+
+| engine | M/s | cycles | instr | IPC | br miss | L1D miss | cycles, null transport |
+|---|---|---|---|---|---|---|---|
+| this repo | 16.94 | 225 | 136 | 0.60 | 0.24 | 5.2 | 88 |
+| lcv3 | 16.94 | 290 | 303 | 1.05 | 1.35 | 6.6 | 134 |
+| llc993 | 14.16 | 336 | 846 | 2.52 | 1.39 | 5.5 | 246 |
+| cpp_orderbook | 13.12 | 364 | 454 | 1.25 | 0.98 | 6.3 | 184 |
+
+### Time split per message, normal (flat profile, `perf record -F 20000`, matcher thread)
+
+| engine | engine + adapter ns | harness `dflt_push` ns | share of window in push |
+|---|---|---|---|
+| this repo | 13.8 | 44.5 | 76% |
+| lcv3 | 17.6 | 40.3 | 70% |
+| cpp_orderbook | 37.7 | 40.7 | 52% |
+| llc993 | 42.9 plus libc alloc | 13.3 | 24% |
+
+`dflt_push` stalls: 61% of its samples after the 16 B load of the caller built report, 14% after the consumer index load, 13% on the first 16 B store.
+Zen 4 `stli_other` is about 17 per message higher with the real transport than with the null one, highest for this repo.
+
+### Hot spots
+
+| engine | hot spot | source |
+|---|---|---|
+| this repo | `engine_on_new_order` entry, PLT and call overhead | `meb/adapter.cpp:208` |
+| this repo | `engine_on_cancel`, 31% on the adapter `order_slots[id]` load, random access in 32 MB | `meb/adapter.cpp:228` |
+| this repo | `Execute`, loads of `size_[id]`, `next_[id]`, bitmap `l0` OR | `engine/order_book.cpp:138`, `engine/level_index.h:123` |
+| lcv3 | treap find and erase, `IntrusiveTreapNode` pointer chase | lcv3 adapter, inlined |
+| llc993 | `DirectOrderBook::insert_order`, `hashbrown` insert, `BTreeMap` insert and remove | `core/orderbook/direct.rs` |
+| cpp_orderbook | `PriceLevel::append` rbtree search, `OrderBook::cancelOrder` | cpp_orderbook source |
+
+### Data structures
+
+| | this repo | lcv3 | llc993 | cpp_orderbook |
+|---|---|---|---|---|
+| price level lookup | flat `level[2^18]` plus 3 level bitmap | treap, 56 B level nodes | `BTreeMap<i64, usize>` | boost intrusive rbtree |
+| order lookup on cancel | adapter `order_slots[id]` then engine `slot_` | adapter `g_slot_id[id]` | `AHashMap`, probed twice | chained Fibonacci hash |
+| bytes per order | 16 engine + 16 adapter slot + 20 prebuilt | 40 + adapter vectors | 104 + about 16 hash | 64 + 24 hash node |
+| allocation | static arrays, bump ids | fixed pool | growable slab | object pool |
+| FIFO | singly linked `next_[]`, lazy cancel | intrusive list | doubly linked list | boost intrusive list |
+| dependent loads, add | about 0 | treap walk | B tree walk + hash insert | rbtree walk + hash insert |
+| dependent loads, cancel | about 3 | slot + treap erase | 2 hash probes + 104 B slab entry | bucket + node + order |
+
+### Ablations of this repo (direct harness, interleaved, median of 5)
+
+| variant | normal | swing-25 | verdict |
+|---|---|---|---|
+| shipped | 17.21 | 17.05 | VALID |
+| prebuild off | 16.22 | 16.00 | VALID |
+| LTO off | 16.69 | 16.25 | VALID |
+| `-march=x86-64-v3` | 17.19 | 17.04 | VALID |
+| generic x86-64 | 17.21 | 16.90 | VALID |
+| `-fno-stack-protector -fcf-protection=none -fno-plt` | 17.52 | 17.17 | VALID |
+| all build flag changes combined | 17.57 | 17.27 | VALID |
+| `flat_scan` index | 14.83 | 3.93 | VALID |
+| report built with 4 x 16 B stores | about 18.6 | not run | VALID |
+| non trade acks skipped | 38.33 | 37.50 | INVALID, attribution only |
+
+### Factors
+
+| factor | measured effect |
+|---|---|
+| fewer instructions and branches per message | 136 instr vs 292 to 753, 0.24 br miss vs 1.0 to 1.4, engine + adapter 13.8 ns vs 17.6 to 42.9 |
+| flat level array + `bitmap3` | swing-25 16.9 vs 3.9 M/s with `flat_scan` |
+| untimed prebuild | about 6% |
+| LTO | about 3% |
+| harness report push | 76% of this repo's window, caps the lead over llc993 at 1.15x on normal |
+| 4 x 16 B report stores | done, section (g) |
+| build hardening flags off | mixed, not kept, section (g) |
+| open: adapter `order_slots` layer | hottest load of the cancel path, duplicate of engine `slot_` |
+| page faults | prefault tried, not kept, section (g) |
+
+## (g) Native engine path
+
+Commit `00e5d41` moves IOC, the client id map, report building, cancel and modify rejects from `meb/adapter.cpp` into `engine/`.
+The adapter forwards `engine_on_*` to `OrderBook::NewOrder`, `Cancel`, `Modify` and copies each `OB::Report` into `me_report_t`.
+
+Protocol AB, old = `3ac8d5e` adapter, new = `00e5d41`, M msgs/s:
+
+| scenario | old | new | gain |
+|---|---|---|---|
+| normal | 17.17 | 23.78 | +38% |
+| swing-25 | 16.82 | 22.16 | +32% |
+| flash-crash | 16.85 | 22.31 | +32% |
+
+Baseline of `00e5d41`, 1 run per scenario (`harness --mode perf`), governor `powersave`, idle box:
+
+| scenario | M msgs/s | verdict |
+|---|---|---|
+| static | 25.44 | VALID |
+| normal | 24.79 | VALID |
+| swing-25 | 23.71 | VALID |
+| swing-40 | 24.08 | VALID |
+| flash-crash | 23.16 | VALID |
+
+Raw: `step0_baseline.txt` (scratchpad, not tracked).
+Max live resting orders per scenario (instrumented copy): static 41,788, normal 5,502, swing-25 2,577, swing-40 1,422, flash-crash 499, all under `kMaxLiveOrders` 65535.
+Raw: `step1_maxlive.txt`.
+
+`failLoud` change, protocol AB, old = `00e5d41`, new = `8149dd6`, M msgs/s median (min to max):
+
+| scenario | old | new | verdict |
+|---|---|---|---|
+| static | 24.41 (23.00 to 24.58) | 24.43 (19.79 to 24.58) | VALID |
+| normal | 23.51 (21.74 to 24.04) | 23.52 (22.98 to 23.88) | VALID |
+| swing-25 | 23.02 (22.22 to 23.35) | 23.56 (22.17 to 23.69) | VALID |
+| swing-40 | 22.34 (16.70 to 23.43) | 23.14 (23.07 to 23.57) | VALID |
+| flash-crash | 23.05 (20.38 to 23.33) | 22.85 (22.55 to 23.56) | VALID |
+
+Result: within run spread, no cost from the capacity checks.
+Raw: `step1_ab.txt`.
+
+Same session re-measure, protocol AB, old = `3ac8d5e` adapter built in a scratch dir with the `meb/CMakeLists.txt` flags, new = `8149dd6`, M msgs/s median (min to max):
+
+| scenario | old | new | gain | verdict |
+|---|---|---|---|---|
+| static | 19.43 (19.40 to 19.61) | 23.81 (22.73 to 24.57) | +23% | VALID |
+| normal | 17.21 (17.15 to 17.27) | 23.76 (23.51 to 24.07) | +38% | VALID |
+| swing-25 | 16.99 (16.73 to 17.08) | 23.06 (22.79 to 23.46) | +36% | VALID |
+| swing-40 | 17.00 (16.94 to 17.09) | 23.39 (23.08 to 23.62) | +38% | VALID |
+| flash-crash | 16.95 (16.75 to 16.99) | 23.35 (22.81 to 23.56) | +38% | VALID |
+
+Raw: `step3_ab.txt`.
+
+Split of the gain into native features and `Emit` codegen:
+
+| item | finding |
+|---|---|
+| old report build | `emitAck` and `execution()` already assign fields into a local `me_report_t` and push by reference, `objdump -d` of the old `.so`: the 2 `memcpy` calls are `std::vector` reallocation, none in the report path |
+| `Emit` codegen split | 0 by construction, the old adapter has no memcpy report to replace, no separate build made |
+| not separable | the gain is the move itself: no `order_slots` layer (32 MB random access on cancel), 1 callback per fill instead of 2 `execution()` calls, no taker and maker bookkeeping in the adapter, native IOC without `cancel(engine_id)` |
+| per item split | not measured, needs per item reimplementation of the old adapter |
+
+### Build of each engine in the harness
+
+Read from `third_party/meb/additional_references/*/build.sh` and `nm -D` of the built `.so`.
+
+| engine | build | LTO | `engine_prebuild` | `engine_on_batch` | `engine_get_transport` |
+|---|---|---|---|---|---|
+| this repo | `-std=c++17 -O3 -DNDEBUG -flto -march=native -fvisibility=hidden`, compiler default hardening | yes | yes | no | no (`meb_adapter_transport.so` only) |
+| lcv3 | `g++ -std=c++20 -O3 -march=native -fPIC -shared` | no | yes | no | no |
+| cpp_orderbook | `g++ -std=c++20 -O3 -march=native -fPIC -shared` | no | no | yes | no |
+| cpptrader | `g++ -std=c++20 -O3 -march=native -fPIC -shared` | no | no | no | no |
+| llc993 | `cargo build --release`, `-C target-cpu=native` | no | no | no | no |
+
+Default hardening is the same for every C++ engine here: `g++` on this box defines `__SSP_STRONG__` and `__PIE__`.
+Differences that favor this repo: LTO and `-DNDEBUG`.
+Prebuild has no effect since the native move (row `engine_prebuild` not exported below).
+
+### Optimization steps
+
+Protocol AB, M msgs/s median, old = previous row state, every run VALID.
+
+| what was tried | why | static | normal | swing-25 | swing-40 | flash-crash | kept | raw |
+|---|---|---|---|---|---|---|---|---|
+| `Emit` builds `me_report_t` as 4 x 16 B `_mm_storeu_si128` rows, old: zeroed local + field stores | transport copies the report with 16 B loads, narrow stores block store forwarding | 23.61 to 31.70 | 22.77 to 30.33 | 22.77 to 29.33 | 23.05 to 29.63 | 23.42 to 29.13 | yes | `step4a_ab.txt` |
+| prefault: `madvise(MADV_POPULATE_WRITE)` on `size_`, `next_`, `slot_`, `client_id_`, both ladders at `engine_init`; window page faults 838 to 545 (`getrusage(RUSAGE_THREAD)`, remaining are harness queue pages and level index) | first touch faults of the arena inside the timed window | 31.54 to 32.40 | 30.61 to 30.58 | 29.53 to 29.64 | 29.58 to 29.77 | 29.10 to 29.25 | no, inside run spread except static (+2.7%, ranges touch) | `step4b_ab.txt`, `step4b_faults.txt` |
+| id recycling: `prev_[]` doubly linked FIFO, eager unlink on cancel, LIFO free list of ids, live ids below `kMaxLiveOrders` instead of 1M bump ids | arena touched per message shrinks from about 20 MB of id space to the live set, no dead entries walked by the matcher | 31.48 to 33.11 | 30.25 to 31.68 | 29.33 to 30.97 | 29.37 to 31.08 | 29.23 to 30.24 | yes | `step4c_ab.txt` |
+| flags `-fno-stack-protector -fcf-protection=none -fno-plt` on the default adapter, non headline variant (comparators keep the compiler defaults, so the default build stays) | removes default hardening | 32.88 to 33.70 | 30.64 to 32.77 | 31.14 to 31.07 | 31.00 to 31.94 | 30.33 to 29.31 | no, mixed sign, not a default | `step4d_ab.txt` |
+| `engine_prebuild` not exported, `engine_on_*` marshal the `Order` inline (scratch build) | prebuild is optional in the API, only lcv3 of the comparators exports it | 32.78 to 32.40 | 32.22 to 32.29 | 32.83 to 32.40 | 30.59 to 30.36 | 31.08 to 31.97 | no change, default keeps prebuild | `step4f_ab.txt` |
+| `meb_adapter_transport.so`: `engine_get_transport` returns an engine owned SPSC ring (64 B slots, head published every 16 reports), `RingSink` stores the 4 rows into the slot | harness queue push is the largest part of the window, ASYMMETRIC: no comparator supplies a transport | 33.38 to 52.98 | 32.01 to 51.78 | 31.12 to 48.67 | 31.17 to 48.04 | 30.93 to 47.98 | separate target only, never the default | `step4e_ab.txt` |
 
 ## Reproduce
 

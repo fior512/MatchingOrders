@@ -1,5 +1,4 @@
-// matching_engine_api.h adapter over engine.h (OB::OrderBook).
-#include <algorithm>
+// matching_engine_api.h adapter over the native ops of OB::OrderBook.
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -7,11 +6,14 @@
 #include <cstring>
 #include <vector>
 
-#include "engine.h"
+#include "order_book_impl.h"
 #ifdef OB_TOP_STATS
 #include "level_index.h"
 #endif
 #include "matching_engine_api.h"
+#ifdef OB_CUSTOM_TRANSPORT
+#include "ring_transport.h"
+#endif
 
 #if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
@@ -26,44 +28,64 @@ namespace {
 
 constexpr int64_t PRICE_MIN = OB::kMinPrice;
 constexpr int64_t PRICE_MAX = static_cast<int64_t>(OB::kMaxPrice) - 1;
-constexpr size_t ORDER_SLOT_COUNT_INIT = 1u << 21;
-constexpr uint64_t ORDER_ID_MAX = UINT32_MAX;
 
 enum class MsgType : uint8_t { new_order, cancel, modify };
 
-static_assert(sizeof(Field) == sizeof(uint32_t), "trader Field carries a u32 harness id");
+static_assert(sizeof(OB::Report) == sizeof(me_report_t), "Report mirrors me_report_t");
+static_assert(offsetof(OB::Report, sequence) == offsetof(me_report_t, sequence_number));
+static_assert(offsetof(OB::Report, order_id) == offsetof(me_report_t, order_id));
+static_assert(offsetof(OB::Report, price) == offsetof(me_report_t, price_ticks));
+static_assert(offsetof(OB::Report, qty) == offsetof(me_report_t, quantity));
+static_assert(offsetof(OB::Report, maker_order_id) == offsetof(me_report_t, maker_order_id));
+static_assert(offsetof(OB::Report, taker_order_id) == offsetof(me_report_t, taker_order_id));
+static_assert(uint8_t(OB::ReportType::order_ack) == ME_ORDER_ACK && uint8_t(OB::ReportType::trade) == ME_TRADE &&
+              uint8_t(OB::ReportType::cancel_ack) == ME_CANCEL_ACK &&
+              uint8_t(OB::ReportType::modify_ack) == ME_MODIFY_ACK &&
+              uint8_t(OB::ReportType::cancel_reject) == ME_CANCEL_REJECT &&
+              uint8_t(OB::ReportType::modify_reject) == ME_MODIFY_REJECT);
 
-// harness order_id -> engine state, zero slot = not resting
-struct OrderSlot {
-  uint32_t price;
-  uint32_t engine_id;
-  uint32_t remaining_qty;
-  uint8_t side;
+struct TransportSink {
+  const me_transport_t* transport;
+  void* handle;
+
+  void Emit(const OB::Report& report) {
+    // me_report_t as 4 x 16 B rows, the transport copies it with 16 B loads (store forwarding)
+    me_report_t out;
+    __m128i* const rows = reinterpret_cast<__m128i*>(&out);
+    _mm_storeu_si128(rows + 0, _mm_set_epi64x(int64_t(report.sequence), int64_t(report.type) | int64_t(report.side) << 8));
+    _mm_storeu_si128(rows + 1, _mm_set_epi64x(report.price, int64_t(report.order_id)));
+    _mm_storeu_si128(rows + 2, _mm_set_epi64x(int64_t(report.maker_order_id), int64_t(report.qty)));
+    _mm_storeu_si128(rows + 3, _mm_set_epi64x(0, int64_t(report.taker_order_id)));
+    while (!transport->push(handle, &out)) cpuPause();
+  }
 };
 
-struct Taker {
-  uint64_t sequence_number;
-  uint64_t order_id;
-  uint32_t remaining_qty;
-  uint8_t maker_side;
+#ifdef OB_CUSTOM_TRANSPORT
+// report rows stored straight into the ring slot
+struct RingSink {
+  ring::Ring* ring;
+
+  void Emit(const OB::Report& report) {
+    __m128i* const rows = reinterpret_cast<__m128i*>(ring::claim(*ring));
+    _mm_store_si128(rows + 0, _mm_set_epi64x(int64_t(report.sequence), int64_t(report.type) | int64_t(report.side) << 8));
+    _mm_store_si128(rows + 1, _mm_set_epi64x(report.price, int64_t(report.order_id)));
+    _mm_store_si128(rows + 2, _mm_set_epi64x(int64_t(report.maker_order_id), int64_t(report.qty)));
+    _mm_store_si128(rows + 3, _mm_set_epi64x(0, int64_t(report.taker_order_id)));
+    ring::commit(*ring);
+  }
 };
+using ReportSink = RingSink;
+#else
+using ReportSink = TransportSink;
+#endif
 
 struct Adapter {
-  const me_transport_t* transport;
-  void* sink;
-  std::vector<OrderSlot> order_slots;
-  std::vector<t_order> prebuilt_orders;
-  Taker taker;
+  ReportSink sink;
+  std::vector<OB::Order> prebuilt_orders;
   size_t prebuilt_idx;
-  size_t limit_call_count;
 };
 
 Adapter adapter;
-
-[[noreturn]] void failLoud(const char* what, long long value, const char* context) {
-  std::fprintf(stderr, "ERROR: %s %lld (%s)\n", what, value, context);
-  std::abort();
-}
 
 void checkPrice(int64_t price_ticks, const char* context) {
   if (price_ticks >= PRICE_MIN && price_ticks <= PRICE_MAX) return;
@@ -74,100 +96,39 @@ void checkPrice(int64_t price_ticks, const char* context) {
   std::abort();
 }
 
-// arena slot per limit() call, pre-increment id -> kMaxNumOrders - 1 calls max
-void checkArena() {
-  if (++adapter.limit_call_count < static_cast<size_t>(OB::kMaxNumOrders)) return;
-  failLoud("limit() calls exceed arena capacity", OB::kMaxNumOrders - 1, "engine_prebuild");
-}
-
-void pushReport(const me_report_t& report) {
-  while (!adapter.transport->push(adapter.sink, &report)) cpuPause();
-}
-
-void emitAck(me_report_type_t type, uint64_t sequence_number, uint64_t order_id, uint8_t side,
-             int64_t price_ticks, uint32_t quantity) {
-  me_report_t report{};
-  report.type = type;
-  report.side = side;
-  report.sequence_number = sequence_number;
-  report.order_id = order_id;
-  report.price_ticks = price_ticks;
-  report.quantity = quantity;
-  pushReport(report);
-}
-
-Field encodeId(uint64_t order_id) {
-  const uint32_t id32 = static_cast<uint32_t>(order_id);
-  Field field;
-  std::memcpy(field.data(), &id32, sizeof(id32));
-  return field;
-}
-
-uint32_t decodeId(const Field& field) {
-  uint32_t id32;
-  std::memcpy(&id32, field.data(), sizeof(id32));
-  return id32;
-}
-
-t_order marshalOrder(uint64_t order_id, uint8_t side, int64_t price_ticks, uint32_t quantity) {
-  t_order order;
-  order.symbol = Field{};
-  order.trader = encodeId(order_id);
-  order.side = side == 0 ? 0 : 1;
+OB::Order marshalOrder(uint64_t sequence, uint64_t order_id, uint8_t side, int64_t price_ticks, uint32_t quantity,
+                       OB::Tif tif) {
+  OB::Order order;
+  order.sequence = sequence;
+  order.client_id = order_id;
   order.price = static_cast<t_price>(price_ticks);
-  order.size = quantity;
+  order.qty = quantity;
+  order.side = side == 0 ? OB::Side::bid : OB::Side::ask;
+  order.tif = tif;
   return order;
-}
-
-OrderSlot* findSlot(uint64_t order_id) {
-  return order_id < adapter.order_slots.size() ? &adapter.order_slots[order_id] : nullptr;
-}
-
-void beginTaker(uint64_t sequence_number, uint64_t order_id, uint32_t quantity, uint8_t side) {
-  adapter.taker.sequence_number = sequence_number;
-  adapter.taker.order_id = order_id;
-  adapter.taker.remaining_qty = quantity;
-  adapter.taker.maker_side = side == 0 ? 1 : 0;
 }
 
 }  // namespace
 
-// engine fill callback, 2 calls per trade (buy then sell)
-void execution(t_execution exec) {
-  if (exec.side != adapter.taker.maker_side) return;
-
-  // report trade
-  const uint32_t maker_id = decodeId(exec.trader);
-  me_report_t report{};
-  report.type = ME_TRADE;
-  report.sequence_number = adapter.taker.sequence_number;
-  report.price_ticks = exec.price;
-  report.quantity = exec.size;
-  report.maker_order_id = maker_id;
-  report.taker_order_id = adapter.taker.order_id;
-  pushReport(report);
-
-  // decrement maker and taker
-  adapter.taker.remaining_qty -= std::min(adapter.taker.remaining_qty, exec.size);
-  OrderSlot& maker_slot = adapter.order_slots[maker_id];
-  maker_slot.remaining_qty -= std::min(maker_slot.remaining_qty, exec.size);
-}
+#ifdef OB_CUSTOM_TRANSPORT
+ME_EXPORT const me_transport_t* engine_get_transport(void) { return ring::vtable(); }
+#endif
 
 ME_EXPORT void engine_init(uint64_t /*seed*/, const me_transport_t* transport, void* report_sink) {
-  adapter.transport = transport;
-  adapter.sink = report_sink;
-  adapter.taker = Taker{};
+#ifdef OB_CUSTOM_TRANSPORT
+  (void)transport;
+  adapter.sink = {static_cast<ring::Ring*>(report_sink)};
+#else
+  adapter.sink = {transport, report_sink};
+#endif
   adapter.prebuilt_idx = 0;
-  adapter.limit_call_count = 0;
-  init();
-  adapter.order_slots.assign(ORDER_SLOT_COUNT_INIT, OrderSlot{});
+  OB::OrderBook::get().InitializeNative();
   adapter.prebuilt_orders.clear();
   adapter.prebuilt_orders.reserve(OB::kMaxNumOrders);
 }
 
 ME_EXPORT void engine_shutdown(void) {
-  destroy();
-  adapter.order_slots.clear();
+  OB::OrderBook::get().shutdown();
   adapter.prebuilt_orders.clear();
 }
 
@@ -178,21 +139,18 @@ ME_EXPORT void engine_prebuild(uint8_t msg_type, const void* msg) {
     case MsgType::new_order: {
       const new_order_t& order = *static_cast<const new_order_t*>(msg);
       checkPrice(order.price_ticks, "engine_prebuild new_order");
-      if (order.order_id > ORDER_ID_MAX) failLoud("order_id exceeds u32", order.order_id, "engine_prebuild");
-      checkArena();
-      adapter.prebuilt_orders.push_back(
-          marshalOrder(order.order_id, order.side, order.price_ticks, order.quantity));
-      if (order.order_id >= adapter.order_slots.size()) {
-        adapter.order_slots.resize(std::max<size_t>(adapter.order_slots.size() * 2, order.order_id + 1));
-      }
+      adapter.prebuilt_orders.push_back(marshalOrder(order.sequence_number, order.order_id, order.side,
+                                                     order.price_ticks, order.quantity,
+                                                     order.ioc != 0 ? OB::Tif::ioc : OB::Tif::gtc));
       return;
     }
     case MsgType::modify: {
-      // price checked at apply, a rejected modify may carry any price
+      // out-of-range price marshals to 0, the engine rejects it
       const modify_t& modify = *static_cast<const modify_t*>(msg);
-      checkArena();
-      adapter.prebuilt_orders.push_back(
-          marshalOrder(modify.order_id, modify.side, modify.new_price_ticks, modify.new_quantity));
+      const bool in_range = modify.new_price_ticks >= PRICE_MIN && modify.new_price_ticks <= PRICE_MAX;
+      adapter.prebuilt_orders.push_back(marshalOrder(modify.sequence_number, modify.order_id, modify.side,
+                                                     in_range ? modify.new_price_ticks : 0,
+                                                     modify.new_quantity, OB::Tif::gtc));
       return;
     }
     case MsgType::cancel:
@@ -200,70 +158,31 @@ ME_EXPORT void engine_prebuild(uint8_t msg_type, const void* msg) {
   }
 }
 
-ME_EXPORT void engine_on_new_order(const new_order_t* order) {
-  beginTaker(order->sequence_number, order->order_id, order->quantity, order->side);
-  emitAck(ME_ORDER_ACK, order->sequence_number, order->order_id, order->side, order->price_ticks,
-          order->quantity);
-
-  const uint32_t engine_id = static_cast<uint32_t>(limit(adapter.prebuilt_orders[adapter.prebuilt_idx++]));
-  const uint32_t remaining_qty = adapter.taker.remaining_qty;
-  if (remaining_qty == 0) return;
-
-  if (order->ioc) {
-    cancel(engine_id);
-    emitAck(ME_CANCEL_ACK, order->sequence_number, order->order_id, order->side, order->price_ticks,
-            remaining_qty);
-    return;
-  }
-  adapter.order_slots[order->order_id] = {static_cast<uint32_t>(order->price_ticks), engine_id,
-                                          remaining_qty, order->side};
+ME_EXPORT void engine_on_new_order(const new_order_t*) {
+  OB::OrderBook::get().NewOrder(adapter.prebuilt_orders[adapter.prebuilt_idx++], adapter.sink);
 }
 
 ME_EXPORT void engine_on_cancel(const cancel_t* cancel_msg) {
-  OrderSlot* slot = findSlot(cancel_msg->order_id);
-  if (slot == nullptr || slot->remaining_qty == 0) {
-    emitAck(ME_CANCEL_REJECT, cancel_msg->sequence_number, cancel_msg->order_id, 0, 0, 0);
-    return;
-  }
-  cancel(slot->engine_id);
-  emitAck(ME_CANCEL_ACK, cancel_msg->sequence_number, cancel_msg->order_id, slot->side, slot->price, 0);
-  slot->remaining_qty = 0;
+  OB::OrderBook::get().Cancel(cancel_msg->sequence_number, cancel_msg->order_id, adapter.sink);
 }
 
-ME_EXPORT void engine_on_modify(const modify_t* modify) {
-  // one prebuilt entry per modify message, consumed on both branches
-  const t_order& reinsert = adapter.prebuilt_orders[adapter.prebuilt_idx++];
-  OrderSlot* slot = findSlot(modify->order_id);
-  if (slot == nullptr || slot->remaining_qty == 0) {
-    emitAck(ME_MODIFY_REJECT, modify->sequence_number, modify->order_id, 0, 0, 0);
-    return;
-  }
-  checkPrice(modify->new_price_ticks, "engine_on_modify");
-
-  // cancel and reinsert
-  cancel(slot->engine_id);
-  beginTaker(modify->sequence_number, modify->order_id, modify->new_quantity, modify->side);
-  const uint32_t engine_id = static_cast<uint32_t>(limit(reinsert));
-  *slot = {static_cast<uint32_t>(modify->new_price_ticks), engine_id, adapter.taker.remaining_qty,
-           modify->side};
-
-  emitAck(ME_MODIFY_ACK, modify->sequence_number, modify->order_id, modify->side,
-          modify->new_price_ticks, modify->new_quantity);
+ME_EXPORT void engine_on_modify(const modify_t*) {
+  OB::OrderBook::get().Modify(adapter.prebuilt_orders[adapter.prebuilt_idx++], adapter.sink);
 }
 
 ME_EXPORT int64_t engine_query_best_bid(void) {
-  const t_price best_bid = bestBid();
+  const t_price best_bid = OB::OrderBook::get().BestBid();
   return best_bid == 0 ? INT64_MIN : static_cast<int64_t>(best_bid);
 }
 
 ME_EXPORT int64_t engine_query_best_ask(void) {
-  const t_price best_ask = bestAsk();
+  const t_price best_ask = OB::OrderBook::get().BestAsk();
   return best_ask == OB::kMaxPrice ? INT64_MAX : static_cast<int64_t>(best_ask);
 }
 
 ME_EXPORT uint64_t engine_query_depth_at(int64_t price_ticks, uint8_t side) {
   if (price_ticks < 0 || price_ticks >= static_cast<int64_t>(OB::kNumPricePoints)) return 0;
-  return depthAt(static_cast<t_price>(price_ticks), side);
+  return OB::OrderBook::get().DepthAt(static_cast<t_price>(price_ticks), side);
 }
 
 ME_EXPORT void engine_on_batch(const me_msg_t* msgs, uint32_t count) {

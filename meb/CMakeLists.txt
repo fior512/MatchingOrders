@@ -14,10 +14,7 @@ set(MEB_LEVEL_INDEX_VARIANTS
   root_tern_global_branchy root_stree16)
 
 function(add_meb_adapter target level_index)
-  add_library(${target} SHARED
-    ${CMAKE_SOURCE_DIR}/engine/order_book.cpp
-    ${CMAKE_SOURCE_DIR}/engine/engine.cpp
-    adapter.cpp)
+  add_library(${target} SHARED adapter.cpp)
   target_include_directories(${target} PRIVATE ${MEB_API_DIR})
   target_compile_options(${target} PRIVATE -fPIC -O3 -march=native -fvisibility=hidden)
   if(level_index)
@@ -32,6 +29,10 @@ add_meb_adapter(meb_adapter "")
 foreach(variant ${MEB_LEVEL_INDEX_VARIANTS})
   add_meb_adapter(meb_adapter_${variant} ${variant})
 endforeach()
+
+# engine owned report ring (engine_get_transport), not comparable to the default adapter
+add_meb_adapter(meb_adapter_transport "")
+target_compile_definitions(meb_adapter_transport PRIVATE OB_CUSTOM_TRANSPORT)
 
 # counters for block_count / call counts, never part of a timed build
 add_meb_adapter(meb_adapter_root_range_stats root_range)

@@ -8,11 +8,10 @@
 
 #include "assume.h"
 #include "constants.h"
+#include "order_flow.h"
 #include "top_search.h"
 
 namespace OB {
-
-enum class Side : uint8_t { bid, ask };
 
 enum class LevelIndex : uint8_t {
   flat_scan,

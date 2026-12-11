@@ -46,6 +46,8 @@ set(TEST_SRCS engine/order_book.cpp engine/engine.cpp harness/test.cpp)
 # the hook is not part of the QuantCup engine.h contract.
 set(SELF_TRADE_TEST_SRCS engine/order_book.cpp harness/self_trade_test.cpp)
 set(QUERY_TEST_SRCS engine/order_book.cpp harness/query_test.cpp)
+# Native ops: reports, client id map, IOC, modify. Header-only engine path, no execution() needed.
+set(NATIVE_OPS_TEST_SRCS harness/native_ops_test.cpp)
 # Differential fuzz of every LevelIndex variant against flat_scan.
 set(LEVEL_INDEX_TEST_SRCS engine/order_book.cpp harness/level_index_test.cpp)
 set(SCORE_SRCS engine/order_book.cpp engine/engine.cpp harness/score.cpp)
@@ -87,6 +89,8 @@ add_executable(test ${TEST_SRCS})
 add_executable(self_trade_test ${SELF_TRADE_TEST_SRCS})
 add_executable(query_test ${QUERY_TEST_SRCS})
 add_executable(level_index_test ${LEVEL_INDEX_TEST_SRCS})
+add_executable(native_ops_test ${NATIVE_OPS_TEST_SRCS})
+target_compile_options(native_ops_test PRIVATE -march=native)
 # top_search.h uses AVX-512 when present: test the code the meb adapters compile
 target_compile_options(level_index_test PRIVATE -march=native)
 target_compile_options(query_test PRIVATE -march=native)
