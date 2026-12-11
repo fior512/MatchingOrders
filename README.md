@@ -30,10 +30,10 @@ lcv3 source is not cloned, its column comes from its meb adapter only.
 | | ours | llc993 | cpp_orderbook | CppTrader | lcv3 |
 |---|---|---|---|---|---|
 | limit order | Y | Y | Y | Y | Y |
-| native IOC | N (adapter: add then cancel) | Y | Y | Y | Y |
-| modify (cancel + reinsert) | N (adapter) | Y | N (adapter) | Y | Y |
-| native execution reports | N (adapter) | partial | Y | partial | Y |
-| client order id map in engine | N (adapter) | Y | Y | Y | N (adapter) |
+| native IOC | Y | Y | Y | Y | Y |
+| modify (cancel + reinsert) | Y | Y | N (adapter) | Y | Y |
+| native execution reports | Y | partial | Y | partial | Y |
+| client order id map in engine | Y | Y | Y | Y | N (adapter) |
 
 ### Features beyond the benchmark
 
@@ -57,10 +57,10 @@ Phase 3: features outside meb.
 
 | phase | item | why |
 |---|---|---|
-| 1 | native IOC (TIF field in `t_order`), residual dropped by the matcher | 15% of meb orders, today add then cancel in the adapter |
-| 1 | native execution reports (ack, fill, cancel, reject) with maker and taker order ids | removes adapter report synthesis and the id in `trader` field |
-| 1 | client order id map in the engine, cancel and modify return accepted or rejected | removes the adapter `order_slots` layer, hottest load on cancel |
-| 1 | native modify (cancel + reinsert) | 20% of meb resting orders |
+| 1 done | native IOC (`Tif` in `OB::Order`), residual dropped by the matcher | 15% of meb orders |
+| 1 done | native execution reports (ack, fill, cancel, reject) with maker and taker order ids | adapter copies reports, no id in `trader` field |
+| 1 done | client order id map in the engine, cancel and modify return accepted or rejected | adapter `order_slots` layer removed |
+| 1 done | native modify (cancel + reinsert) | 20% of meb resting orders |
 | 2 | report written as 4 x 16 B stores | about +8% measured |
 | 2 | engine owned report transport (`engine_get_transport`) | harness push is 76% of the window |
 | 2 | prefault arena at init, build hardening flags off | 1308 page faults in window, about +2% |
@@ -106,7 +106,7 @@ Tests from the repo root: `test`, `self_trade_test`, `query_test`, `level_index_
 | clock | governor `powersave`, single box, seed 23 |
 | price | ticks [1, 262142] |
 | order ids | 2,000,000 per book until `initialize()` |
-| memory | 56,455,208 bytes per `bitmap3` book |
+| memory | 72,455,240 bytes per `bitmap3` book plus 2 MB client id map when native ops are used |
 
 [QuantCup]: http://www.quantcup.org/home/spec
 [upstream]: https://github.com/ajtulloch/quantcup-orderbook

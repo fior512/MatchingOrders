@@ -14,10 +14,7 @@ set(MEB_LEVEL_INDEX_VARIANTS
   root_tern_global_branchy root_stree16)
 
 function(add_meb_adapter target level_index)
-  add_library(${target} SHARED
-    ${CMAKE_SOURCE_DIR}/engine/order_book.cpp
-    ${CMAKE_SOURCE_DIR}/engine/engine.cpp
-    adapter.cpp)
+  add_library(${target} SHARED adapter.cpp)
   target_include_directories(${target} PRIVATE ${MEB_API_DIR})
   target_compile_options(${target} PRIVATE -fPIC -O3 -march=native -fvisibility=hidden)
   if(level_index)
