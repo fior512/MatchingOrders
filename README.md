@@ -10,13 +10,16 @@ Full challenge (10 perf + 1 audit per scenario), median M msgs/s, same box and s
 
 | engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
 |---|---|---|---|---|---|---|
-| this repo (`bitmap3`) | 19.53 | 17.30 | 17.02 | 17.07 | 17.07 | **17.02** |
-| llc993 (Rust) | 19.60 | 14.98 | 14.29 | 14.77 | 15.69 | 14.29 |
-| cpp_orderbook | 14.11 | 13.38 | 13.34 | 13.45 | 13.70 | 13.34 |
-| CppTrader | 13.35 | 12.27 | 12.34 | 12.64 | 13.04 | 12.27 |
+| this repo (`bitmap3`) | 31.70 | 32.06 | 31.05 | 31.22 | 30.54 | **30.54** |
+| lcv3 | 19.96 | 16.99 | 16.85 | 17.22 | 17.49 | 16.85 |
+| llc993 (Rust) | 19.51 | 14.94 | 14.24 | 14.73 | 15.48 | 14.24 |
+| cpp_orderbook | 14.07 | 13.37 | 13.34 | 13.43 | 13.68 | 13.34 |
+| CppTrader | 13.36 | 12.26 | 12.27 | 13.73 | 14.35 | 12.26 |
+| this repo + custom transport (asymmetric, `meb_adapter_transport.so`) | 55.36 | 51.06 | 49.06 | 49.46 | 47.42 | 47.42 |
 
-lcv3 (best published open engine) built on this box ties this repo: normal 17.2 to 17.3, swing-25 17.1, static 18.5, direct harness runs, not FULL.
-Where the gain comes from and what caps it: [PERFORMANCE.md](PERFORMANCE.md) section (f).
+The custom transport row uses an engine owned report ring, no comparator supplies one.
+Build flags, LTO and optional hooks of each engine: [PERFORMANCE.md](PERFORMANCE.md) section (g).
+Where the gain comes from and what caps it, measured before the native move: [PERFORMANCE.md](PERFORMANCE.md) section (f).
 Other variants, liquibook head to head, microbenchmarks: [PERFORMANCE.md](PERFORMANCE.md).
 Engine internals: [DATAFLOW.md](DATAFLOW.md).
 
