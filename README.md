@@ -61,9 +61,9 @@ Phase 3: features outside meb.
 | 1 done | native execution reports (ack, fill, cancel, reject) with maker and taker order ids | adapter copies reports, no id in `trader` field |
 | 1 done | client order id map in the engine, cancel and modify return accepted or rejected | adapter `order_slots` layer removed |
 | 1 done | native modify (cancel + reinsert) | 20% of meb resting orders |
-| 2 | report written as 4 x 16 B stores | about +8% measured |
-| 2 | engine owned report transport (`engine_get_transport`) | harness push is 76% of the window |
-| 2 | prefault arena at init, build hardening flags off | 1308 page faults in window, about +2% |
+| 2 done | report written as 4 x 16 B stores | +28% to +34% measured |
+| 2 done, separate target | engine owned report transport (`engine_get_transport`), `build/meb_adapter_transport.so`, +55% to +65% | harness push is 76% of the window, no comparator supplies one |
+| 2 tried, not kept | prefault arena at init, build hardening flags off | inside run spread, [PERFORMANCE.md](PERFORMANCE.md) section (g) |
 | 2 done | order id recycling in the arena, doubly linked FIFO | 2M ids per book lifetime cap, +5% |
 | 2 | CI runs `query_test`, `level_index_test`, `self_trade_test`, TSan job | correctness of variants and threaded paths |
 | 3 | market, FOK, post-only, reduce keeping priority, L2 snapshot, market data feed | parity with CppTrader, not exercised by meb |

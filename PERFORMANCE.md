@@ -609,6 +609,22 @@ Split of the gain into native features and `Emit` codegen:
 | not separable | the gain is the move itself: no `order_slots` layer (32 MB random access on cancel), 1 callback per fill instead of 2 `execution()` calls, no taker and maker bookkeeping in the adapter, native IOC without `cancel(engine_id)` |
 | per item split | not measured, needs per item reimplementation of the old adapter |
 
+### Build of each engine in the harness
+
+Read from `third_party/meb/additional_references/*/build.sh` and `nm -D` of the built `.so`.
+
+| engine | build | LTO | `engine_prebuild` | `engine_on_batch` | `engine_get_transport` |
+|---|---|---|---|---|---|
+| this repo | `-std=c++17 -O3 -DNDEBUG -flto -march=native -fvisibility=hidden`, compiler default hardening | yes | yes | no | no (`meb_adapter_transport.so` only) |
+| lcv3 | `g++ -std=c++20 -O3 -march=native -fPIC -shared` | no | yes | no | no |
+| cpp_orderbook | `g++ -std=c++20 -O3 -march=native -fPIC -shared` | no | no | yes | no |
+| cpptrader | `g++ -std=c++20 -O3 -march=native -fPIC -shared` | no | no | no | no |
+| llc993 | `cargo build --release`, `-C target-cpu=native` | no | no | no | no |
+
+Default hardening is the same for every C++ engine here: `g++` on this box defines `__SSP_STRONG__` and `__PIE__`.
+Differences that favor this repo: LTO and `-DNDEBUG`.
+Prebuild has no effect since the native move (row `engine_prebuild` not exported below).
+
 ### Optimization steps
 
 Protocol AB, M msgs/s median, old = previous row state, every run VALID.
@@ -618,6 +634,9 @@ Protocol AB, M msgs/s median, old = previous row state, every run VALID.
 | `Emit` builds `me_report_t` as 4 x 16 B `_mm_storeu_si128` rows, old: zeroed local + field stores | transport copies the report with 16 B loads, narrow stores block store forwarding | 23.61 to 31.70 | 22.77 to 30.33 | 22.77 to 29.33 | 23.05 to 29.63 | 23.42 to 29.13 | yes | `step4a_ab.txt` |
 | prefault: `madvise(MADV_POPULATE_WRITE)` on `size_`, `next_`, `slot_`, `client_id_`, both ladders at `engine_init`; window page faults 838 to 545 (`getrusage(RUSAGE_THREAD)`, remaining are harness queue pages and level index) | first touch faults of the arena inside the timed window | 31.54 to 32.40 | 30.61 to 30.58 | 29.53 to 29.64 | 29.58 to 29.77 | 29.10 to 29.25 | no, inside run spread except static (+2.7%, ranges touch) | `step4b_ab.txt`, `step4b_faults.txt` |
 | id recycling: `prev_[]` doubly linked FIFO, eager unlink on cancel, LIFO free list of ids, live ids below `kMaxLiveOrders` instead of 1M bump ids | arena touched per message shrinks from about 20 MB of id space to the live set, no dead entries walked by the matcher | 31.48 to 33.11 | 30.25 to 31.68 | 29.33 to 30.97 | 29.37 to 31.08 | 29.23 to 30.24 | yes | `step4c_ab.txt` |
+| flags `-fno-stack-protector -fcf-protection=none -fno-plt` on the default adapter, non headline variant (comparators keep the compiler defaults, so the default build stays) | removes default hardening | 32.88 to 33.70 | 30.64 to 32.77 | 31.14 to 31.07 | 31.00 to 31.94 | 30.33 to 29.31 | no, mixed sign, not a default | `step4d_ab.txt` |
+| `engine_prebuild` not exported, `engine_on_*` marshal the `Order` inline (scratch build) | prebuild is optional in the API, only lcv3 of the comparators exports it | 32.78 to 32.40 | 32.22 to 32.29 | 32.83 to 32.40 | 30.59 to 30.36 | 31.08 to 31.97 | no change, default keeps prebuild | `step4f_ab.txt` |
+| `meb_adapter_transport.so`: `engine_get_transport` returns an engine owned SPSC ring (64 B slots, head published every 16 reports), `RingSink` stores the 4 rows into the slot | harness queue push is the largest part of the window, ASYMMETRIC: no comparator supplies a transport | 33.38 to 52.98 | 32.01 to 51.78 | 31.12 to 48.67 | 31.17 to 48.04 | 30.93 to 47.98 | separate target only, never the default | `step4e_ab.txt` |
 
 ## Reproduce
 
