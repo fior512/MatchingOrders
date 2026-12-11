@@ -19,8 +19,28 @@ Worst is the lowest scenario median.
 
 ## Full challenge
 
-Protocol FULL, one session, engines run back to back, 2026-12-11.
-Default engine `bitmap3`, every scenario VALID with hash PASS and audit PASS.
+Protocol FULL, one session, engines run back to back, 2026-12-11 20:56 to 21:14, governor `powersave`, idle box.
+Engine = default `build/meb_adapter.so` at `5620ebd`, every scenario VALID with hash PASS and audit PASS for every engine.
+
+| engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
+|---|---|---|---|---|---|---|
+| this repo (`bitmap3`) | 31.70 +- 1.33 | 32.06 +- 0.98 | 31.05 +- 1.34 | 31.22 +- 0.51 | 30.54 +- 0.56 | 30.54 (flash-crash) |
+| lcv3 | 19.96 +- 0.62 | 16.99 +- 0.13 | 16.85 +- 0.26 | 17.22 +- 0.66 | 17.49 +- 0.48 | 16.85 (swing-25) |
+| llc993 | 19.51 +- 0.61 | 14.94 +- 1.40 | 14.24 +- 0.16 | 14.73 +- 0.09 | 15.48 +- 1.19 | 14.24 (swing-25) |
+| cpp_orderbook | 14.07 +- 0.05 | 13.37 +- 0.12 | 13.34 +- 0.11 | 13.43 +- 0.18 | 13.68 +- 0.18 | 13.34 (swing-25) |
+| cpptrader | 13.36 +- 0.59 | 12.26 +- 0.11 | 12.27 +- 0.06 | 13.73 +- 0.46 | 14.35 +- 0.47 | 12.26 (normal) |
+
+Separate row, ASYMMETRIC (engine owned report ring, no comparator supplies a transport), `build/meb_adapter_transport.so`, same session:
+
+| engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
+|---|---|---|---|---|---|---|
+| this repo + custom transport | 55.36 +- 0.68 | 51.06 +- 0.76 | 49.06 +- 1.08 | 49.46 +- 1.41 | 47.42 +- 2.99 | 47.42 (flash-crash) |
+
+Values are median +- sd over 10 runs.
+Trades per scenario, identical for every engine: 827, 62474, 66908, 68803, 70178.
+Raw: `step5_ours.txt`, `step5_lcv3.txt`, `step5_llc993.txt`, `step5_cpp_orderbook.txt`, `step5_cpptrader.txt`, `step5_ours_transport.txt`, `step5_header.txt` (scratchpad, not tracked).
+
+Previous FULL session, this repo before the native move:
 
 | engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
 |---|---|---|---|---|---|---|
@@ -28,9 +48,6 @@ Default engine `bitmap3`, every scenario VALID with hash PASS and audit PASS.
 | llc993 | 19.60 +- 0.19 | 14.98 +- 0.22 | 14.29 +- 0.99 | 14.77 +- 1.08 | 15.69 +- 0.37 | 14.29 (swing-25) |
 | cpp_orderbook | 14.11 +- 0.07 | 13.38 +- 0.70 | 13.34 +- 0.07 | 13.45 +- 0.15 | 13.70 +- 0.71 | 13.34 (swing-25) |
 | cpptrader | 13.35 +- 0.06 | 12.27 +- 0.11 | 12.34 +- 0.11 | 12.64 +- 0.41 | 13.04 +- 0.10 | 12.27 (normal) |
-
-Values are median +- sd over 10 runs.
-Trades per scenario, identical for every engine: 827, 62474, 66908, 68803, 70178.
 
 Earlier FULL session, engine before the LevelIndex refactor (flat tick walk), plus comparators:
 
@@ -543,10 +560,10 @@ Zen 4 `stli_other` is about 17 per message higher with the real transport than w
 | untimed prebuild | about 6% |
 | LTO | about 3% |
 | harness report push | 76% of this repo's window, caps the lead over llc993 at 1.15x on normal |
-| open: 4 x 16 B report stores | about +8%, VALID |
-| open: build hardening flags off | about +2%, VALID |
+| 4 x 16 B report stores | done, section (g) |
+| build hardening flags off | mixed, not kept, section (g) |
 | open: adapter `order_slots` layer | hottest load of the cancel path, duplicate of engine `slot_` |
-| open: page faults | 1308 in window, arena not prefaulted |
+| page faults | prefault tried, not kept, section (g) |
 
 ## (g) Native engine path
 
