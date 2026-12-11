@@ -235,7 +235,7 @@ flowchart TD
 
 Source: engine/order_book.h, engine/order_book.cpp, engine/level_index.h, OrderBook::limit() / cancel().
 Flat arrays indexed by price and by order id, plus a LevelIndex that answers "best live price level" per side.
-`BasicOrderBook<LevelIndex>` is a template: the variant is fixed at compile time (`-DOB_LEVEL_INDEX=<variant>`, default `flat_scan`), `OrderBook` is the alias of the default.
+`BasicOrderBook<LevelIndex>` is a template: the variant is fixed at compile time (`-DOB_LEVEL_INDEX=<variant>`, default `bitmap3`), `OrderBook` is the alias of the default.
 Cancellation is lazy: the entry stays FIFO-linked and is skipped when its size is zero.
 Per-variant measurements: [PERFORMANCE.md](PERFORMANCE.md) section (a).
 
