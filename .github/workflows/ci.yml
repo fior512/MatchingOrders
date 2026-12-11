@@ -12,8 +12,7 @@ jobs:
     # binary with a real execution() and known-correct expected output.
     # Deliberately not running bench_sharded/bench_ingest_rx/bench_pipeline/
     # bench_itch_real here: they're flaky by construction on a shared
-    # runner (bench_sharded alone swings 400-891 M/s run to run on a quiet
-    # dedicated box, see PERFORMANCE.md's RLIMIT_RTPRIO section; the RX
+    # runner (bench_sharded swings run to run without RLIMIT_RTPRIO; the RX
     # benches depend on loopback timing and drop counters; bench_itch_real
     # needs testdata/, gitignored, not present in CI).
     runs-on: ubuntu-latest
@@ -44,7 +43,6 @@ jobs:
       - name: Run correctness harness under ASan/UBSan
         run: ./build-asan/test
       - name: Smoke-run score under ASan/UBSan
-        # Not a real score (sanitizer overhead inflates it 3-4x, see
-        # PERFORMANCE.md), just confirms the real execution()/SPSC path
-        # is sanitizer-clean under actual concurrent producer/consumer use.
+        # Not a real score (sanitizer overhead skews it), just confirms the
+        # real execution()/SPSC path is sanitizer-clean under concurrent use.
         run: timeout 60 ./build-asan/score

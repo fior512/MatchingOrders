@@ -110,8 +110,8 @@ class Shard {
     worker_ = std::thread([this] { run(); });
   }
 
-  // running_ must be release/acquire, not relaxed: TODO 18 found relaxed lets
-  // run() observe running_==false before the last flush() is visible, dropping commands.
+  // running_ must be release/acquire, not relaxed: relaxed lets run() observe
+  // running_==false before the last flush() is visible, dropping commands.
   void stop() {
     flush(0);
     for (uint32_t i = 1; i <= lanes_.size(); ++i) flush(i);
@@ -166,7 +166,7 @@ class Shard {
 #endif
     t_currentShard = this;
     Command buf[kBatchSize];
-    // Extra drain pass after observing running_==false (TODO 18): without it,
+    // Extra drain pass after observing running_==false: without it,
     // commands flush()'d just before stop() can exit unprocessed.
     bool stopping = false;
     for (;;) {
@@ -199,7 +199,7 @@ class Shard {
 class ShardedExchange {
  public:
   // alignas(64): unpadded, adjacent SymbolRoutes share a line and submit()'s
-  // localCounter write makes producers ping-pong it. Most of the partitioned-producer win, see PERFORMANCE.md.
+  // localCounter write makes producers ping-pong it.
   struct alignas(64) SymbolRoute {
     Shard* shard;
     uint32_t bookId;

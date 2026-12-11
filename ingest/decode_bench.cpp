@@ -1,5 +1,4 @@
-/* Answers PERFORMANCE.md TODO 4/5: does decode cost dwarf enqueue cost
-   (3.05-4.94 ns/order, Producer throughput table)? Wire format: itch_wire.h. */
+/* Decode cost vs enqueue cost. Wire format: itch_wire.h. */
 
 #include <cstdint>
 #include <cstdio>

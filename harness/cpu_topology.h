@@ -40,7 +40,7 @@ inline void pin_this_thread(int cpu) {
 }
 
 // Gated by QC_RT=1: spinning SCHED_FIFO threads can starve the box if left on by default.
-// Needs RLIMIT_RTPRIO > 0, see PERFORMANCE.md item 1.
+// Needs RLIMIT_RTPRIO > 0, else SCHED_FIFO fails.
 inline void maybe_set_realtime() {
   const char* rt = getenv("QC_RT");
   if (rt == nullptr || atoi(rt) != 1) return;

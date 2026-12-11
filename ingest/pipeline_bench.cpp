@@ -1,9 +1,8 @@
 /* Wires stages tested in isolation elsewhere (decode, RX, matching) into
    one pipeline: checks for interaction cost per-stage numbers can't show.
-   Prediction (PERFORMANCE.md): RX floor ~12-14 M orders/s, matching/decode
-   both far above, so end to end should track RX; materially below means
-   a real interaction cost. Single symbol only: does not test TODO item 3
-   (submitBatch's runtime symbolId lookup with multiple symbols). */
+   Expected: end to end tracks the RX floor, materially below means an
+   interaction cost. Single symbol only: submitBatch's runtime symbolId
+   lookup with multiple symbols is not exercised. */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>

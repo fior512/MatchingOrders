@@ -1,8 +1,7 @@
 #pragma once
 
 /* Synthetic model, not real ITCH: field widths match this engine's own
-   types, not real ITCH's wider price/symbol fields. See PERFORMANCE.md
-   "Ingestion decode cost". */
+   types, not real ITCH's wider price/symbol fields. */
 
 #include <cstdint>
 #include <cstring>

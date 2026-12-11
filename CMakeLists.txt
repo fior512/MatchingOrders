@@ -1,10 +1,8 @@
 cmake_minimum_required (VERSION 3.10)
 project (ORDERBOOK)
 
-# Every module folder on 1 flat include path: keeps every #include "x.h"
-# working unchanged regardless of which folder the includer lives in,
-# since no 2 header basenames collide across folders (checked at the
-# reorg that introduced this - see BENCH.md).
+# Flat include path over every module folder: #include "x.h" works from any
+# folder, header basenames are unique across folders.
 include_directories(
   include
   engine
@@ -44,9 +42,8 @@ else()
 endif()
 
 set(TEST_SRCS engine/order_book.cpp engine/engine.cpp harness/test.cpp)
-# OrderBook::setSelfTradeCheck() correctness, exercised directly against
-# OB::OrderBook (not routed through engine.h's required API - the hook
-# isn't part of the QuantCup contract). See PERFORMANCE.md item 8.
+# OrderBook::setSelfTradeCheck() correctness, called on OB::OrderBook directly:
+# the hook is not part of the QuantCup engine.h contract.
 set(SELF_TRADE_TEST_SRCS engine/order_book.cpp harness/self_trade_test.cpp)
 set(QUERY_TEST_SRCS engine/order_book.cpp harness/query_test.cpp)
 # Differential fuzz of every LevelIndex variant against flat_scan.
@@ -60,7 +57,7 @@ set(BENCH_SRCS engine/order_book.cpp engine/engine.cpp engine/bench.cpp)
 # to OrderBook directly, not through engine.cpp's single global instance.
 set(BENCH_SHARDED_SRCS engine/order_book.cpp sharding/bench.cpp)
 # Weighted (LPT) vs hash symbol placement under skewed per-symbol volume.
-# See shard.h's registerSymbolsWeighted() and PERFORMANCE.md.
+# See shard.h's registerSymbolsWeighted().
 set(BENCH_LIQUIDITY_SRCS engine/order_book.cpp sharding/liquidity_bench.cpp)
 # Decode-only harness: no engine, no queue. Answers whether wire-protocol
 # decode cost dwarfs enqueue cost, before an ingestion module exists.
@@ -73,18 +70,17 @@ set(BENCH_INGEST_RX_SRCS ingest/rx_bench.cpp)
 set(BENCH_PIPELINE_SRCS engine/order_book.cpp ingest/pipeline_bench.cpp)
 # Real-ITCH ground truth: decodes an actual NASDAQ ITCH 5.0 file
 # (testdata/itch_sample.bin, not checked in), checks itch_wire.h's modeled
-# narrower types against it. See item 9, PERFORMANCE.md.
+# narrower types against it.
 set(BENCH_ITCH_REAL_SRCS ingest/real_bench.cpp)
-# Standing exchange process, item 10: TCP order-entry gateway in front of
+# Standing exchange process: TCP order-entry gateway in front of
 # the live matching engine, not a benchmark that runs once and exits.
 set(GATEWAY_SRCS engine/order_book.cpp gateway/gateway.cpp)
 set(GATEWAY_SMOKETEST_SRCS gateway/gateway_smoketest.cpp)
-# Durability's own throughput cost, isolated from network/matching. See
-# PERFORMANCE.md's WAL section.
+# Durability's own throughput cost, isolated from network/matching.
 set(BENCH_WAL_SRCS wal/bench.cpp)
 # Sustained-load client for gateway.cpp: N real TCP connections, max rate,
 # fixed duration - what gateway_smoketest.cpp (a fixed correctness
-# sequence) can't measure. See PERFORMANCE.md's live-benchmark section.
+# sequence) can't measure.
 set(BENCH_GATEWAY_LOAD_SRCS gateway/load_bench.cpp)
 
 add_executable(test ${TEST_SRCS})
