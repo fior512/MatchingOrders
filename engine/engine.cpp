@@ -23,3 +23,11 @@ void destroy() { OB::OrderBook::get().shutdown(); }
 t_orderid limit(t_order order) { return OB::OrderBook::get().limit(order); }
 
 void cancel(t_orderid orderid) { OB::OrderBook::get().cancel(orderid); }
+
+t_price bestBid() { return OB::OrderBook::get().BestBid(); }
+
+t_price bestAsk() { return OB::OrderBook::get().BestAsk(); }
+
+uint64_t depthAt(t_price price, uint8_t side) {
+  return OB::OrderBook::get().DepthAt(price, side);
+}

@@ -1,6 +1,5 @@
-// PERFORMANCE.md TODO item 9: does t_price/Field survive a real NASDAQ ITCH
-// 5.0 file, and how does throughput compare to CppTrader (24 ns/msg, 41M
-// msg/s, 283M-msg file)?
+// Does t_price/Field survive a real NASDAQ ITCH 5.0 file, and what is the
+// decode throughput.
 //
 // testdata/itch_sample.bin not checked into git (multi-hundred-MB), regenerate:
 //   curl -r 0-52428800 -o testdata/itch_sample.gz \
@@ -162,12 +161,12 @@ int main(int argc, char** argv) {
   }
 
   // Real: 8-byte stock, u32 price, 4 decimals (max ~429496.7295).
-  // Engine: 4-char Field, uint16 t_price, 2 decimals (max 655.35).
+  // Engine: 4-char Field, uint32 t_price, 2 decimals (max 2621.42).
   long long add_total = 0;
   long long symbol_truncates =
       0;  // real symbol >4 chars, engine's Field can't hold it
   long long price_overflows =
-      0;  // real price, at 2 decimals, exceeds t_price's uint16 range
+      0;  // real price, at 2 decimals, exceeds the engine ladder range
   long long price_loses_precision =
       0;  // real price has non-zero 3rd/4th decimal digit
 
