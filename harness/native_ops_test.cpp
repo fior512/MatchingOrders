@@ -329,18 +329,31 @@ bool aborts(F&& f) {
   return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
 }
 
-// each rest + cancel burns one arena slot, ids are never recycled
-void burnArena(OB::OrderBook& book, VectorSink& sink, bool use_modify) {
-  book.NewOrder(makeOrder(0, 1, Side::bid, 100, 1), sink);
-  for (uint64_t op_idx = 1;; ++op_idx) {
+// ids are recycled: more rests than arena slots, none left resting
+enum class Churn : uint8_t { cancel, modify, fill };
+
+bool churnsPastArena(Churn churn) {
+  auto book = std::make_unique<OB::OrderBook>();
+  book->InitializeNative(MAX_LIVE_COUNT);
+  VectorSink sink;
+  book->NewOrder(makeOrder(0, 1, Side::bid, 100, 1), sink);
+  for (uint64_t op_idx = 1; op_idx < uint64_t(OB::kMaxNumOrders) + 16; ++op_idx) {
     sink.reports.clear();
-    if (use_modify) {
-      book.Modify(makeOrder(op_idx, 1, Side::bid, 100, 1), sink);
-    } else {
-      book.NewOrder(makeOrder(op_idx, 2, Side::bid, 100, 1), sink);
-      book.Cancel(op_idx, 2, sink);
+    switch (churn) {
+      case Churn::cancel:
+        book->NewOrder(makeOrder(op_idx, 2, Side::bid, 100, 1), sink);
+        book->Cancel(op_idx, 2, sink);
+        break;
+      case Churn::modify: book->Modify(makeOrder(op_idx, 1, Side::bid, 100 + op_idx % 3, 1), sink); break;
+      case Churn::fill:
+        book->NewOrder(makeOrder(op_idx, 2, Side::ask, 100, 1), sink);
+        book->NewOrder(makeOrder(op_idx, 3, Side::bid, 100, 1), sink);
+        book->NewOrder(makeOrder(op_idx, 2, Side::ask, 100, 1), sink);
+        book->Cancel(op_idx, 2, sink);
+        break;
     }
   }
+  return book->DepthAt(100, 0) + book->DepthAt(101, 0) + book->DepthAt(102, 0) <= 1 && book->BestAsk() == OB::kMaxPrice;
 }
 
 // precondition violations fail loud, never silently orphan or drop an order
@@ -373,18 +386,9 @@ int failLoudChecks() {
                        book->NewOrder(makeOrder(2, 5, Side::bid, 100, 3), sink);
                      }));
 
-  failures += !check("arena: rest past kMaxNumOrders aborts", aborts([] {
-                       auto book = std::make_unique<OB::OrderBook>();
-                       book->InitializeNative(MAX_LIVE_COUNT);
-                       VectorSink sink;
-                       burnArena(*book, sink, false);
-                     }));
-  failures += !check("arena: modify reinsert past kMaxNumOrders aborts", aborts([] {
-                       auto book = std::make_unique<OB::OrderBook>();
-                       book->InitializeNative(MAX_LIVE_COUNT);
-                       VectorSink sink;
-                       burnArena(*book, sink, true);
-                     }));
+  failures += !check("ids: rest + cancel churn past kMaxNumOrders", churnsPastArena(Churn::cancel));
+  failures += !check("ids: modify churn past kMaxNumOrders", churnsPastArena(Churn::modify));
+  failures += !check("ids: rest + fill churn past kMaxNumOrders", churnsPastArena(Churn::fill));
   return failures;
 }
 
