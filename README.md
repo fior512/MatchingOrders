@@ -18,6 +18,40 @@ Full challenge (10 perf + 1 audit per scenario), median M msgs/s, same box and s
 Other variants, liquibook head to head, microbenchmarks: [PERFORMANCE.md](PERFORMANCE.md).
 Engine internals: [DATAFLOW.md](DATAFLOW.md).
 
+## Features vs comparators
+
+`ENG` = engine native, `ADP` = done by the meb adapter, `N` = missing.
+Read from the comparator sources and adapters cloned by meb at commit `424e4e5`.
+
+| feature | used by meb | this repo | llc993 | cpp_orderbook | CppTrader |
+|---|---|---|---|---|---|
+| limit order | yes | ENG | ENG | ENG | ENG |
+| IOC | yes, 15% of orders | ADP (add then cancel) | ENG | ENG | ENG |
+| modify (cancel + reinsert) | yes, 20% of resting orders | ADP | ENG | ADP | ENG |
+| execution reports (ack, fill, cancel, reject) | yes, inside the timer | ADP | partial | ENG | partial |
+| client order id map, reject of unknown id | yes | ADP | ENG | ENG | ENG |
+| best bid, best ask, depth at price | yes, audit | ENG | ENG | ENG | ENG |
+| market, FOK, AON | no | N | partial | ENG | ENG |
+| iceberg, stop, post-only | no | N | partial | partial | ENG |
+| reduce qty keeping priority | no | N | ENG | N | ENG |
+| market data feed, book snapshot | no | N | snapshot | partial | ENG |
+| multi symbol engine | no | via `shard.h` | ENG | N | ENG |
+| gateway, risk, WAL | no | ENG | risk, journal, snapshot | N | N |
+
+## Roadmap
+
+Priority: move what meb times from the adapter into the engine, so the result is engine work 1:1 with the comparators.
+
+| priority | item | why |
+|---|---|---|
+| 1 | native IOC in `t_order` (TIF field), residual dropped by the matcher | 15% of meb orders, today 2 engine calls |
+| 2 | native execution reports with maker and taker order ids | removes the id in `trader` field hack and adapter report synthesis |
+| 3 | client order id map in the engine, cancel and modify return accepted or rejected | removes adapter liveness shadow |
+| 4 | native modify (cancel + reinsert, reduce keeping priority) | 20% of meb resting orders |
+| 5 | order id recycling in the arena | 2M ids per book lifetime cap |
+| 6 | CI runs `query_test`, `level_index_test`, `self_trade_test`, TSan job | correctness of the variants and the threaded paths |
+| 7 | market, FOK, post-only, L2 snapshot, market data feed | parity with CppTrader, not exercised by meb |
+
 ## Build
 
 ```
