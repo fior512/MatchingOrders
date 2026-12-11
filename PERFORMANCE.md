@@ -340,7 +340,7 @@ Largest `block_count` in INSTR is 54 (`swing-25`), average 1.50 to 18.78.
 | `BestBid`, `BestAsk`, `DepthAt` queries | benchmark state audit probes the book | audit 192/192, `query_test` PASS | yes | `engine/engine.h` |
 | per level live count, index of live levels, `slot_[id]` | tick walk was 99.7% of `limit()` in the PROFILE | section (a) SCREEN | yes, for tracked variants | `BasicOrderBook<LevelIndex>` |
 | book as `BasicOrderBook<LevelIndex>` template, variant per `.so` | one compile time variant per build, no runtime dispatch | 11 variants conformant | yes | `engine/order_book.h`, `meb/CMakeLists.txt` |
-| `kMaxNumOrders` 2,000,000 per book | gateway order count never resets and exhausted the previous 101000 in about 10 s at real load | about 197 s runway at that load, `sizeof` book 52 to 67 MB | yes | `engine/constants.h` |
+| `kMaxNumOrders` 2,000,000 per book, legacy path only after id recycling | gateway order count never resets and exhausted the previous 101000 in about 10 s at real load | about 197 s runway at that load, `sizeof` book 52 to 67 MB | yes | `engine/constants.h` |
 | `kMaxLiveOrders` 65535, used by `compare/` only | exclude books whose live count exceeds the compare model | `compare_*` excludes such symbols | yes | `engine/constants.h` |
 | native path: `order_flow.h`, `client_map.h`, `order_book_impl.h`, `Sink::Emit` reports | IOC, client id map, reports and rejects are engine work, adapter only forwards | section (g) | yes | `engine/` |
 | `ClientMap` sized from `max_live_count` (default `kMaxLiveOrders`), `failLoud` on overflow, on a resting duplicate client id, on a full arena | the previous residual `cancel_ack` and entry overwrite hid a lost or orphaned order | AB neutral, `native_ops_test` `fail loud` cases PASS | yes | `engine/client_map.h`, `engine/order_book_impl.h` |
@@ -617,6 +617,7 @@ Protocol AB, M msgs/s median, old = previous row state, every run VALID.
 |---|---|---|---|---|---|---|---|---|
 | `Emit` builds `me_report_t` as 4 x 16 B `_mm_storeu_si128` rows, old: zeroed local + field stores | transport copies the report with 16 B loads, narrow stores block store forwarding | 23.61 to 31.70 | 22.77 to 30.33 | 22.77 to 29.33 | 23.05 to 29.63 | 23.42 to 29.13 | yes | `step4a_ab.txt` |
 | prefault: `madvise(MADV_POPULATE_WRITE)` on `size_`, `next_`, `slot_`, `client_id_`, both ladders at `engine_init`; window page faults 838 to 545 (`getrusage(RUSAGE_THREAD)`, remaining are harness queue pages and level index) | first touch faults of the arena inside the timed window | 31.54 to 32.40 | 30.61 to 30.58 | 29.53 to 29.64 | 29.58 to 29.77 | 29.10 to 29.25 | no, inside run spread except static (+2.7%, ranges touch) | `step4b_ab.txt`, `step4b_faults.txt` |
+| id recycling: `prev_[]` doubly linked FIFO, eager unlink on cancel, LIFO free list of ids, live ids below `kMaxLiveOrders` instead of 1M bump ids | arena touched per message shrinks from about 20 MB of id space to the live set, no dead entries walked by the matcher | 31.48 to 33.11 | 30.25 to 31.68 | 29.33 to 30.97 | 29.37 to 31.08 | 29.23 to 30.24 | yes | `step4c_ab.txt` |
 
 ## Reproduce
 

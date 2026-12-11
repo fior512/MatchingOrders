@@ -8,6 +8,9 @@ namespace OB {
 
 enum class Side : uint8_t { bid, ask };
 
+// legacy: dense ids, lazy cancel. native: recycled ids, doubly linked FIFO, eager unlink.
+enum class Flow : uint8_t { legacy, native };
+
 // ioc: unfilled residual is dropped by the matcher, never rests
 enum class Tif : uint8_t { gtc, ioc };
 

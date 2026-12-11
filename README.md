@@ -64,7 +64,7 @@ Phase 3: features outside meb.
 | 2 | report written as 4 x 16 B stores | about +8% measured |
 | 2 | engine owned report transport (`engine_get_transport`) | harness push is 76% of the window |
 | 2 | prefault arena at init, build hardening flags off | 1308 page faults in window, about +2% |
-| 2 | order id recycling in the arena | 2M ids per book lifetime cap |
+| 2 done | order id recycling in the arena, doubly linked FIFO | 2M ids per book lifetime cap, +5% |
 | 2 | CI runs `query_test`, `level_index_test`, `self_trade_test`, TSan job | correctness of variants and threaded paths |
 | 3 | market, FOK, post-only, reduce keeping priority, L2 snapshot, market data feed | parity with CppTrader, not exercised by meb |
 
@@ -105,9 +105,9 @@ Tests from the repo root: `test`, `self_trade_test`, `query_test`, `level_index_
 |---|---|
 | clock | governor `powersave`, single box, seed 23 |
 | price | ticks [1, 262142] |
-| order ids | 2,000,000 rests per book until `initialize()`, then `failLoud` aborts |
+| order ids | legacy `limit()`: 2,000,000 per book until `initialize()`. Native ops: recycled, unbounded rests per run |
 | resting orders | 65,535 per book (`kMaxLiveOrders`), `failLoud` aborts beyond, a client id already resting also aborts |
-| memory | 72,455,240 bytes per `bitmap3` book plus 2 MB client id map when native ops are used |
+| memory | 80,455,240 bytes per `bitmap3` book plus 2 MB client id map when native ops are used |
 
 [QuantCup]: http://www.quantcup.org/home/spec
 [upstream]: https://github.com/ajtulloch/quantcup-orderbook

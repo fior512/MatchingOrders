@@ -46,8 +46,8 @@ class BasicOrderBook {
 
   // Native path, Sink::Emit(const Report&) per report. Definitions: order_book_impl.h.
   // NewOrder: order_ack, trades, ioc residual -> cancel_ack. Aborts (failLoud) if the gtc
-  // residual finds no room (live count > max_live_count, arena full) or client_id is
-  // already resting: the API defines no reject for either.
+  // residual finds no room (live count > max_live_count) or client_id is already resting:
+  // the API defines no reject for either. Ids are recycled, rests per run are unbounded.
   template <typename Sink>
   void NewOrder(const Order& order, Sink& sink);
 
@@ -136,18 +136,23 @@ class BasicOrderBook {
   template <Side c_side, typename Sink>
   uint32_t MatchNative(const Order& order, Sink& sink);
 
-  // rests qty on the own ladder + map, aborts if the arena or map is full
+  // rests qty on the own ladder + map, aborts if the map is full
   template <Side c_side>
   void RestNative(const Order& order, uint32_t qty);
 
-  // size_ = 0 (+ level count for tracked), map entry stays for the caller
+  // unlinks the order from its FIFO, frees its id, level count for tracked. Map entry stays for the caller
   void RemoveResting(const ClientMap::Entry& entry);
 
   template <Side c_side, typename Sink>
   void ModifyOn(const Order& order, Sink& sink);
 
-  template <Side c_side>
+  // c_flow native: no touched[] record (levels are bulk reset by InitializeNative, rests are not bounded by ids)
+  template <Flow c_flow, Side c_side>
   void AppendOrder(SideLadder& ladder, t_price price, uint32_t id);
+
+  // native ids: LIFO free list chained through next_[], bump curOrderID_ when empty
+  uint32_t AllocId();
+  void FreeId(uint32_t id);
 
   // level list head after a fill, drop the level from the index when empty
   void SettleLevel(SideLadder& ladder, Level& lvl, uint32_t key, uint32_t next_head);
@@ -168,6 +173,7 @@ class BasicOrderBook {
   Field trader_[kMaxNumOrders];
   uint64_t client_id_[kMaxNumOrders];  // native path only
   uint32_t next_[kMaxNumOrders];
+  uint32_t prev_[kMaxNumOrders];  // native path only
   uint32_t slot_[kMaxNumOrders];
 
   SideLadder bid_;
@@ -175,6 +181,7 @@ class BasicOrderBook {
 
   ClientMap client_map_;
   uint32_t curOrderID_;
+  uint32_t free_head_;  // native free id list, 0 = empty
 };
 
 using OrderBook = BasicOrderBook<LevelIndex::OB_LEVEL_INDEX>;

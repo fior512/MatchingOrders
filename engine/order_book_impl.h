@@ -73,11 +73,16 @@ void BasicOrderBook<c_index>::initialize() {
   resetLadder(ask_);
 
   curOrderID_ = 0;
+  free_head_ = 0;
 }
 
 template <LevelIndex c_index>
 void BasicOrderBook<c_index>::InitializeNative(uint32_t max_live_count) {
+  ASSUME(max_live_count < static_cast<uint32_t>(kMaxNumOrders));
   initialize();
+  // native rests record no touched[] levels
+  std::memset(bid_.level, 0, sizeof(bid_.level));
+  std::memset(ask_.level, 0, sizeof(ask_.level));
   client_map_.Init(max_live_count);
 }
 
@@ -85,7 +90,7 @@ template <LevelIndex c_index>
 void BasicOrderBook<c_index>::shutdown() {}
 
 template <LevelIndex c_index>
-template <Side c_side>
+template <Flow c_flow, Side c_side>
 void BasicOrderBook<c_index>::AppendOrder(SideLadder& ladder, t_price price, uint32_t id) {
   Level& lvl = ladder.level[price];
   const uint32_t tail = lvl.tail;
@@ -94,7 +99,7 @@ void BasicOrderBook<c_index>::AppendOrder(SideLadder& ladder, t_price price, uin
     next_[tail] = id;
   } else {
     lvl.head = id;
-    ladder.touched[ladder.nTouched++] = price;  // mark for resetLadder
+    if constexpr (c_flow == Flow::legacy) ladder.touched[ladder.nTouched++] = price;  // mark for resetLadder
   }
   lvl.tail = id;
 
@@ -187,7 +192,9 @@ uint32_t BasicOrderBook<c_index>::Match(Taker& taker, t_price price, uint32_t or
           lvl.live -= sz != 0;
           size_[id] = 0;
         }
+        const uint32_t consumed = id;
         id = next_[id];
+        if constexpr (Taker::c_native) FreeId(consumed);
       } else {
         taker.template Fill<c_side>(*this, id, p, order_size, sz == order_size);
         if (sz > order_size) {
@@ -197,7 +204,12 @@ uint32_t BasicOrderBook<c_index>::Match(Taker& taker, t_price price, uint32_t or
             lvl.live -= sz != 0;
             size_[id] = 0;
           }
+          const uint32_t consumed = id;
           id = next_[id];
+          if constexpr (Taker::c_native) FreeId(consumed);
+        }
+        if constexpr (Taker::c_native) {
+          if (id != 0) prev_[id] = 0;
         }
         SettleLevel(book, lvl, key, id);
         return 0;
@@ -226,7 +238,7 @@ t_orderid BasicOrderBook<c_index>::Execute(const t_order& order) {
   // rest remainder
   size_[id] = remaining;
   trader_[id] = order.trader;
-  AppendOrder<c_side>(own, order.price, id);
+  AppendOrder<Flow::legacy, c_side>(own, order.price, id);
   return static_cast<t_orderid>(id);
 }
 
@@ -319,22 +331,58 @@ uint32_t BasicOrderBook<c_index>::MatchNative(const Order& order, Sink& sink) {
 }
 
 template <LevelIndex c_index>
+uint32_t BasicOrderBook<c_index>::AllocId() {
+  if (free_head_ != 0) {
+    const uint32_t id = free_head_;
+    free_head_ = next_[id];
+    return id;
+  }
+  if (curOrderID_ + 1 >= static_cast<uint32_t>(kMaxNumOrders)) failLoud("order arena full");
+  return ++curOrderID_;
+}
+
+template <LevelIndex c_index>
+void BasicOrderBook<c_index>::FreeId(uint32_t id) {
+  next_[id] = free_head_;
+  free_head_ = id;
+}
+
+template <LevelIndex c_index>
 template <Side c_side>
 void BasicOrderBook<c_index>::RestNative(const Order& order, uint32_t qty) {
-  if (curOrderID_ + 1 >= static_cast<uint32_t>(kMaxNumOrders)) failLoud("order arena full: kMaxNumOrders rests per run");
-  const uint32_t id = ++curOrderID_;
+  SideLadder& ladder = c_side == Side::bid ? bid_ : ask_;
+  const uint32_t id = AllocId();
   size_[id] = qty;
   client_id_[id] = order.client_id;
-  AppendOrder<c_side>(c_side == Side::bid ? bid_ : ask_, order.price, id);
+  prev_[id] = ladder.level[order.price].tail;
+  AppendOrder<Flow::native, c_side>(ladder, order.price, id);
   client_map_.Insert(order.client_id, id, order.price | (c_side == Side::ask ? SLOT_ASK_BIT : 0));
 }
 
 template <LevelIndex c_index>
 void BasicOrderBook<c_index>::RemoveResting(const ClientMap::Entry& entry) {
-  size_[entry.slot] = 0;
+  const uint32_t id = entry.slot;
+  const t_price price = entry.price_side & SLOT_PRICE_MASK;
+  const bool is_ask = (entry.price_side & SLOT_ASK_BIT) != 0;
+  Level& lvl = (is_ask ? ask_ : bid_).level[price];
+
+  // unlink
+  const uint32_t prev = prev_[id];
+  const uint32_t next = next_[id];
+  if (prev != 0) {
+    next_[prev] = next;
+  } else {
+    lvl.head = next;
+  }
+  if (next != 0) {
+    prev_[next] = prev;
+  } else {
+    lvl.tail = prev;
+  }
+  FreeId(id);
+
   if constexpr (c_tracked) {
-    const t_price price = entry.price_side & SLOT_PRICE_MASK;
-    switch ((entry.price_side & SLOT_ASK_BIT) != 0 ? Side::ask : Side::bid) {
+    switch (is_ask ? Side::ask : Side::bid) {
       case Side::bid: ReleaseOrder<Side::bid>(bid_, price); return;
       case Side::ask: ReleaseOrder<Side::ask>(ask_, price); return;
     }
