@@ -15,6 +15,8 @@ Full challenge (10 perf + 1 audit per scenario), median M msgs/s, same box and s
 | cpp_orderbook | 14.11 | 13.38 | 13.34 | 13.45 | 13.70 | 13.34 |
 | CppTrader | 13.35 | 12.27 | 12.34 | 12.64 | 13.04 | 12.27 |
 
+lcv3 (best published open engine) built on this box ties this repo: normal 17.2 to 17.3, swing-25 17.1, static 18.5, direct harness runs, not FULL.
+Where the gain comes from and what caps it: [PERFORMANCE.md](PERFORMANCE.md) section (f).
 Other variants, liquibook head to head, microbenchmarks: [PERFORMANCE.md](PERFORMANCE.md).
 Engine internals: [DATAFLOW.md](DATAFLOW.md).
 
@@ -49,17 +51,22 @@ lcv3 source is not cloned, its column comes from its meb adapter only.
 
 ## Roadmap
 
-Priority: move what meb times from the adapter into the engine, so the result is engine work 1:1 with the comparators.
+Phase 1: move what meb times from the adapter into the engine, so the result is engine work 1:1 with the comparators.
+Phase 2: optimize the engine and report path.
+Phase 3: features outside meb.
 
-| priority | item | why |
+| phase | item | why |
 |---|---|---|
-| 1 | native IOC in `t_order` (TIF field), residual dropped by the matcher | 15% of meb orders, today 2 engine calls |
-| 2 | native execution reports with maker and taker order ids | removes the id in `trader` field hack and adapter report synthesis |
-| 3 | client order id map in the engine, cancel and modify return accepted or rejected | removes adapter liveness shadow |
-| 4 | native modify (cancel + reinsert, reduce keeping priority) | 20% of meb resting orders |
-| 5 | order id recycling in the arena | 2M ids per book lifetime cap |
-| 6 | CI runs `query_test`, `level_index_test`, `self_trade_test`, TSan job | correctness of the variants and the threaded paths |
-| 7 | market, FOK, post-only, L2 snapshot, market data feed | parity with CppTrader, not exercised by meb |
+| 1 | native IOC (TIF field in `t_order`), residual dropped by the matcher | 15% of meb orders, today add then cancel in the adapter |
+| 1 | native execution reports (ack, fill, cancel, reject) with maker and taker order ids | removes adapter report synthesis and the id in `trader` field |
+| 1 | client order id map in the engine, cancel and modify return accepted or rejected | removes the adapter `order_slots` layer, hottest load on cancel |
+| 1 | native modify (cancel + reinsert) | 20% of meb resting orders |
+| 2 | report written as 4 x 16 B stores | about +8% measured |
+| 2 | engine owned report transport (`engine_get_transport`) | harness push is 76% of the window |
+| 2 | prefault arena at init, build hardening flags off | 1308 page faults in window, about +2% |
+| 2 | order id recycling in the arena | 2M ids per book lifetime cap |
+| 2 | CI runs `query_test`, `level_index_test`, `self_trade_test`, TSan job | correctness of variants and threaded paths |
+| 3 | market, FOK, post-only, reduce keeping priority, L2 snapshot, market data feed | parity with CppTrader, not exercised by meb |
 
 ## Build
 

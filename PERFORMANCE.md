@@ -436,6 +436,112 @@ p10 and p90 are from the run that holds the median.
 | `RootRange::CloseTop` without `RebuildTop` | keyindex stage | `FAIL root_eytzinger keyindex op=127048 FindTop(234653) ref=693 got=694`, also `root_tern_global`, `root_stree16` |
 | same bug, book streams only (`--book-only`) | none | release build segfaults in `Erase` `memmove` (`ASSUME` violated), no divergence line |
 
+## (f) Where the gain comes from
+
+Protocol: proxy `.so` dlopens the engine and counts the matcher thread with `perf_event_open`, user mode, window = first `engine_on_*` call to `engine_flush`, audit probes excluded, median of 3, no multiplexing.
+Zen 4 has no LLC events, cache columns use `ls_any_fills_from_sys`.
+Null transport = harness `push` replaced by a counting no-op, runs INVALID, attribution only.
+Raw: `perf_gain_analysis.txt` (scratchpad, not tracked).
+
+### lcv3 on this box
+
+| item | value |
+|---|---|
+| source | lc-lukaszczerwinski/public at `f956a09`, built with its meb `build.sh`, `-O3 -march=native`, no ARM stand-in needed |
+| static | 18.5 M/s, VALID |
+| normal | 17.2 to 17.3 M/s, VALID |
+| swing-25 | 17.1 M/s, VALID |
+| protocol | direct harness runs, not FULL |
+
+lcv3 ties this repo on this box.
+The published 9.25 is Graviton4.
+
+### Counters per message, normal
+
+| engine | M/s | cycles | instr | IPC | branches | br miss | L1D miss | L2 fill | L3 fill | DRAM fill | cycles, null transport |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| this repo | 17.26 | 224 | 136 | 0.61 | 23.9 | 0.24 | 5.2 | 2.0 | 1.38 | 0.41 | 72 |
+| lcv3 | 17.18 | 279 | 292 | 1.05 | 69 | 1.43 | 6.7 | 2.4 | 2.45 | 0.30 | 131 |
+| llc993 | 15.05 | 317 | 753 | 2.38 | 130 | 1.34 | 6.0 | 3.3 | 1.18 | 0.00 | 225 |
+| cpp_orderbook | 13.29 | 359 | 427 | 1.19 | 92 | 1.06 | 6.4 | 2.8 | 1.68 | 0.35 | 180 |
+
+This repo runs in 2 regimes: about 20.7 M/s (224 cycles per message) and about 17.2 M/s (about 270).
+The table row is the fast regime.
+Page faults in the window: 1308 for this repo, 36 to 354 for the others.
+
+### Counters per message, swing-25
+
+| engine | M/s | cycles | instr | IPC | br miss | L1D miss | cycles, null transport |
+|---|---|---|---|---|---|---|---|
+| this repo | 16.94 | 225 | 136 | 0.60 | 0.24 | 5.2 | 88 |
+| lcv3 | 16.94 | 290 | 303 | 1.05 | 1.35 | 6.6 | 134 |
+| llc993 | 14.16 | 336 | 846 | 2.52 | 1.39 | 5.5 | 246 |
+| cpp_orderbook | 13.12 | 364 | 454 | 1.25 | 0.98 | 6.3 | 184 |
+
+### Time split per message, normal (flat profile, `perf record -F 20000`, matcher thread)
+
+| engine | engine + adapter ns | harness `dflt_push` ns | share of window in push |
+|---|---|---|---|
+| this repo | 13.8 | 44.5 | 76% |
+| lcv3 | 17.6 | 40.3 | 70% |
+| cpp_orderbook | 37.7 | 40.7 | 52% |
+| llc993 | 42.9 plus libc alloc | 13.3 | 24% |
+
+`dflt_push` stalls: 61% of its samples after the 16 B load of the caller built report, 14% after the consumer index load, 13% on the first 16 B store.
+Zen 4 `stli_other` is about 17 per message higher with the real transport than with the null one, highest for this repo.
+
+### Hot spots
+
+| engine | hot spot | source |
+|---|---|---|
+| this repo | `engine_on_new_order` entry, PLT and call overhead | `meb/adapter.cpp:208` |
+| this repo | `engine_on_cancel`, 31% on the adapter `order_slots[id]` load, random access in 32 MB | `meb/adapter.cpp:228` |
+| this repo | `Execute`, loads of `size_[id]`, `next_[id]`, bitmap `l0` OR | `engine/order_book.cpp:138`, `engine/level_index.h:123` |
+| lcv3 | treap find and erase, `IntrusiveTreapNode` pointer chase | lcv3 adapter, inlined |
+| llc993 | `DirectOrderBook::insert_order`, `hashbrown` insert, `BTreeMap` insert and remove | `core/orderbook/direct.rs` |
+| cpp_orderbook | `PriceLevel::append` rbtree search, `OrderBook::cancelOrder` | cpp_orderbook source |
+
+### Data structures
+
+| | this repo | lcv3 | llc993 | cpp_orderbook |
+|---|---|---|---|---|
+| price level lookup | flat `level[2^18]` plus 3 level bitmap | treap, 56 B level nodes | `BTreeMap<i64, usize>` | boost intrusive rbtree |
+| order lookup on cancel | adapter `order_slots[id]` then engine `slot_` | adapter `g_slot_id[id]` | `AHashMap`, probed twice | chained Fibonacci hash |
+| bytes per order | 16 engine + 16 adapter slot + 20 prebuilt | 40 + adapter vectors | 104 + about 16 hash | 64 + 24 hash node |
+| allocation | static arrays, bump ids | fixed pool | growable slab | object pool |
+| FIFO | singly linked `next_[]`, lazy cancel | intrusive list | doubly linked list | boost intrusive list |
+| dependent loads, add | about 0 | treap walk | B tree walk + hash insert | rbtree walk + hash insert |
+| dependent loads, cancel | about 3 | slot + treap erase | 2 hash probes + 104 B slab entry | bucket + node + order |
+
+### Ablations of this repo (direct harness, interleaved, median of 5)
+
+| variant | normal | swing-25 | verdict |
+|---|---|---|---|
+| shipped | 17.21 | 17.05 | VALID |
+| prebuild off | 16.22 | 16.00 | VALID |
+| LTO off | 16.69 | 16.25 | VALID |
+| `-march=x86-64-v3` | 17.19 | 17.04 | VALID |
+| generic x86-64 | 17.21 | 16.90 | VALID |
+| `-fno-stack-protector -fcf-protection=none -fno-plt` | 17.52 | 17.17 | VALID |
+| all build flag changes combined | 17.57 | 17.27 | VALID |
+| `flat_scan` index | 14.83 | 3.93 | VALID |
+| report built with 4 x 16 B stores | about 18.6 | not run | VALID |
+| non trade acks skipped | 38.33 | 37.50 | INVALID, attribution only |
+
+### Factors
+
+| factor | measured effect |
+|---|---|
+| fewer instructions and branches per message | 136 instr vs 292 to 753, 0.24 br miss vs 1.0 to 1.4, engine + adapter 13.8 ns vs 17.6 to 42.9 |
+| flat level array + `bitmap3` | swing-25 16.9 vs 3.9 M/s with `flat_scan` |
+| untimed prebuild | about 6% |
+| LTO | about 3% |
+| harness report push | 76% of this repo's window, caps the lead over llc993 at 1.15x on normal |
+| open: 4 x 16 B report stores | about +8%, VALID |
+| open: build hardening flags off | about +2%, VALID |
+| open: adapter `order_slots` layer | hottest load of the cancel path, duplicate of engine `slot_` |
+| open: page faults | 1308 in window, arena not prefaulted |
+
 ## Reproduce
 
 | item | command or path |
