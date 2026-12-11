@@ -46,15 +46,13 @@ struct TransportSink {
   void* handle;
 
   void Emit(const OB::Report& report) {
-    me_report_t out{};
-    out.type = static_cast<uint8_t>(report.type);
-    out.side = report.side;
-    out.sequence_number = report.sequence;
-    out.order_id = report.order_id;
-    out.price_ticks = report.price;
-    out.quantity = report.qty;
-    out.maker_order_id = report.maker_order_id;
-    out.taker_order_id = report.taker_order_id;
+    // me_report_t as 4 x 16 B rows, the transport copies it with 16 B loads (store forwarding)
+    me_report_t out;
+    __m128i* const rows = reinterpret_cast<__m128i*>(&out);
+    _mm_storeu_si128(rows + 0, _mm_set_epi64x(int64_t(report.sequence), int64_t(report.type) | int64_t(report.side) << 8));
+    _mm_storeu_si128(rows + 1, _mm_set_epi64x(report.price, int64_t(report.order_id)));
+    _mm_storeu_si128(rows + 2, _mm_set_epi64x(int64_t(report.maker_order_id), int64_t(report.qty)));
+    _mm_storeu_si128(rows + 3, _mm_set_epi64x(0, int64_t(report.taker_order_id)));
     while (!transport->push(handle, &out)) cpuPause();
   }
 };
