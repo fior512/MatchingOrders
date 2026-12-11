@@ -11,6 +11,9 @@
 #include "level_index.h"
 #endif
 #include "matching_engine_api.h"
+#ifdef OB_CUSTOM_TRANSPORT
+#include "ring_transport.h"
+#endif
 
 #if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
@@ -57,8 +60,27 @@ struct TransportSink {
   }
 };
 
+#ifdef OB_CUSTOM_TRANSPORT
+// report rows stored straight into the ring slot
+struct RingSink {
+  ring::Ring* ring;
+
+  void Emit(const OB::Report& report) {
+    __m128i* const rows = reinterpret_cast<__m128i*>(ring::claim(*ring));
+    _mm_store_si128(rows + 0, _mm_set_epi64x(int64_t(report.sequence), int64_t(report.type) | int64_t(report.side) << 8));
+    _mm_store_si128(rows + 1, _mm_set_epi64x(report.price, int64_t(report.order_id)));
+    _mm_store_si128(rows + 2, _mm_set_epi64x(int64_t(report.maker_order_id), int64_t(report.qty)));
+    _mm_store_si128(rows + 3, _mm_set_epi64x(0, int64_t(report.taker_order_id)));
+    ring::commit(*ring);
+  }
+};
+using ReportSink = RingSink;
+#else
+using ReportSink = TransportSink;
+#endif
+
 struct Adapter {
-  TransportSink sink;
+  ReportSink sink;
   std::vector<OB::Order> prebuilt_orders;
   size_t prebuilt_idx;
 };
@@ -88,8 +110,17 @@ OB::Order marshalOrder(uint64_t sequence, uint64_t order_id, uint8_t side, int64
 
 }  // namespace
 
+#ifdef OB_CUSTOM_TRANSPORT
+ME_EXPORT const me_transport_t* engine_get_transport(void) { return ring::vtable(); }
+#endif
+
 ME_EXPORT void engine_init(uint64_t /*seed*/, const me_transport_t* transport, void* report_sink) {
+#ifdef OB_CUSTOM_TRANSPORT
+  (void)transport;
+  adapter.sink = {static_cast<ring::Ring*>(report_sink)};
+#else
   adapter.sink = {transport, report_sink};
+#endif
   adapter.prebuilt_idx = 0;
   OB::OrderBook::get().InitializeNative();
   adapter.prebuilt_orders.clear();

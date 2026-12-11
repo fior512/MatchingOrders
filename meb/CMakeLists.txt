@@ -30,6 +30,10 @@ foreach(variant ${MEB_LEVEL_INDEX_VARIANTS})
   add_meb_adapter(meb_adapter_${variant} ${variant})
 endforeach()
 
+# engine owned report ring (engine_get_transport), not comparable to the default adapter
+add_meb_adapter(meb_adapter_transport "")
+target_compile_definitions(meb_adapter_transport PRIVATE OB_CUSTOM_TRANSPORT)
+
 # counters for block_count / call counts, never part of a timed build
 add_meb_adapter(meb_adapter_root_range_stats root_range)
 target_compile_definitions(meb_adapter_root_range_stats PRIVATE OB_TOP_STATS)
