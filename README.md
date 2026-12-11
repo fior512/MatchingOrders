@@ -1,7 +1,7 @@
 # QuantCup limit order book, C++
 
 Price time priority matching engine on fixed arrays with a 3 level occupancy bitmap price index.
-Started from [QuantCup][] via [ajtulloch/quantcup-orderbook][upstream].
+Started from [ajtulloch/quantcup-orderbook][upstream].
 
 ## Result
 
@@ -18,6 +18,16 @@ Full challenge (10 perf + 1 audit per scenario), median M msgs/s, all engines in
 | this repo + own report ring (`meb_adapter_transport.so`) | C++ | 55.36 | 51.06 | 49.06 | 49.46 | 47.42 | 47.42 |
 
 Last row replaces the harness report queue, no comparator does: not a 1:1 row.
+
+Against the upstream it started from, meb baseline `quantcup`, same box, earlier session, 10 perf + 1 audit:
+
+| engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
+|---|---|---|---|---|---|---|
+| [ajtulloch/quantcup-orderbook][upstream] | 14.29 (INVALID) | 12.32 (INVALID) | 2.02 | 1.18 | 0.70 | 0.70 |
+| this repo | 31.70 | 32.06 | 31.05 | 31.22 | 30.54 | 30.54 (43.6x) |
+
+INVALID: hash and audit PASS, rejected because audit probes took over a quarter of the timed window.
+Upstream walks the price ladder tick by tick, so throughput collapses as the book spreads (swing, flash-crash).
 
 | hardware | |
 |---|---|
@@ -111,7 +121,6 @@ Tests in `build/`: `test`, `query_test`, `self_trade_test`, `level_index_test`, 
 | order ids | native ops: recycled, unbounded per run. Legacy `limit()`: 2,000,000 per book until `initialize()` |
 | memory | 80,455,240 bytes per `bitmap3` book + 2 MB client id map with native ops |
 
-[QuantCup]: http://www.quantcup.org/home/spec
 [upstream]: https://github.com/ajtulloch/quantcup-orderbook
 [meb]: https://github.com/flash1-dev/matching-engine-benchmark
 [lcv3]: https://github.com/lc-lukaszczerwinski/public
