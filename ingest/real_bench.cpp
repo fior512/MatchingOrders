@@ -1,6 +1,5 @@
-// PERFORMANCE.md TODO item 9: does t_price/Field survive a real NASDAQ ITCH
-// 5.0 file, and how does throughput compare to CppTrader (24 ns/msg, 41M
-// msg/s, 283M-msg file)?
+// Does t_price/Field survive a real NASDAQ ITCH 5.0 file, and what is the
+// decode throughput.
 //
 // testdata/itch_sample.bin not checked into git (multi-hundred-MB), regenerate:
 //   curl -r 0-52428800 -o testdata/itch_sample.gz \
