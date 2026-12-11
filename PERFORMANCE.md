@@ -12,6 +12,7 @@ Every table names its protocol.
 | INSTR | `meb_adapter_root_range_stats.so` (`-DOB_TOP_STATS`), 1 process per scenario, bid and ask index counters summed |
 | COMPARE | `compare_book` and `compare_e2e`, cpu 2, 3 runs, median of the 3 run medians |
 | PROFILE | `perf record -F 4999 -g` on `harness --mode perf`, baseline engine |
+| AB | `harness --mode perf`, 5 runs per cell, old and new `.so` alternating, median, raw min and max kept |
 
 Scenarios: `static`, `normal`, `swing-25`, `swing-40`, `flash-crash`.
 Worst is the lowest scenario median.
@@ -341,6 +342,8 @@ Largest `block_count` in INSTR is 54 (`swing-25`), average 1.50 to 18.78.
 | book as `BasicOrderBook<LevelIndex>` template, variant per `.so` | one compile time variant per build, no runtime dispatch | 11 variants conformant | yes | `engine/order_book.h`, `meb/CMakeLists.txt` |
 | `kMaxNumOrders` 2,000,000 per book | gateway order count never resets and exhausted the previous 101000 in about 10 s at real load | about 197 s runway at that load, `sizeof` book 52 to 67 MB | yes | `engine/constants.h` |
 | `kMaxLiveOrders` 65535, used by `compare/` only | exclude books whose live count exceeds the compare model | `compare_*` excludes such symbols | yes | `engine/constants.h` |
+| native path: `order_flow.h`, `client_map.h`, `order_book_impl.h`, `Sink::Emit` reports | IOC, client id map, reports and rejects are engine work, adapter only forwards | section (g) | yes | `engine/` |
+| `ClientMap` sized from `max_live_count` (default `kMaxLiveOrders`), `failLoud` on overflow, on a resting duplicate client id, on a full arena | the previous residual `cancel_ack` and entry overwrite hid a lost or orphaned order | AB neutral, `native_ops_test` `fail loud` cases PASS | yes | `engine/client_map.h`, `engine/order_book_impl.h` |
 
 ## (d) Head to head against liquibook
 
@@ -437,6 +440,9 @@ p10 and p90 are from the run that holds the median.
 | same bug, book streams only (`--book-only`) | none | release build segfaults in `Erase` `memmove` (`ASSUME` violated), no divergence line |
 
 ## (f) Where the gain comes from
+
+Tables of this section were measured on the adapter before the native move (`3ac8d5e`): `order_slots` layer in the adapter, reports built by the adapter.
+Section (g) has the engine after the move.
 
 Protocol: proxy `.so` dlopens the engine and counts the matcher thread with `perf_event_open`, user mode, window = first `engine_on_*` call to `engine_flush`, audit probes excluded, median of 3, no multiplexing.
 Zen 4 has no LLC events, cache columns use `ls_any_fills_from_sys`.
@@ -541,6 +547,46 @@ Zen 4 `stli_other` is about 17 per message higher with the real transport than w
 | open: build hardening flags off | about +2%, VALID |
 | open: adapter `order_slots` layer | hottest load of the cancel path, duplicate of engine `slot_` |
 | open: page faults | 1308 in window, arena not prefaulted |
+
+## (g) Native engine path
+
+Commit `00e5d41` moves IOC, the client id map, report building, cancel and modify rejects from `meb/adapter.cpp` into `engine/`.
+The adapter forwards `engine_on_*` to `OrderBook::NewOrder`, `Cancel`, `Modify` and copies each `OB::Report` into `me_report_t`.
+
+Protocol AB, old = `3ac8d5e` adapter, new = `00e5d41`, M msgs/s:
+
+| scenario | old | new | gain |
+|---|---|---|---|
+| normal | 17.17 | 23.78 | +38% |
+| swing-25 | 16.82 | 22.16 | +32% |
+| flash-crash | 16.85 | 22.31 | +32% |
+
+Baseline of `00e5d41`, 1 run per scenario (`harness --mode perf`), governor `powersave`, idle box:
+
+| scenario | M msgs/s | verdict |
+|---|---|---|
+| static | 25.44 | VALID |
+| normal | 24.79 | VALID |
+| swing-25 | 23.71 | VALID |
+| swing-40 | 24.08 | VALID |
+| flash-crash | 23.16 | VALID |
+
+Raw: `step0_baseline.txt` (scratchpad, not tracked).
+Max live resting orders per scenario (instrumented copy): static 41,788, normal 5,502, swing-25 2,577, swing-40 1,422, flash-crash 499, all under `kMaxLiveOrders` 65535.
+Raw: `step1_maxlive.txt`.
+
+`failLoud` change, protocol AB, old = `00e5d41`, new = `8149dd6`, M msgs/s median (min to max):
+
+| scenario | old | new | verdict |
+|---|---|---|---|
+| static | 24.41 (23.00 to 24.58) | 24.43 (19.79 to 24.58) | VALID |
+| normal | 23.51 (21.74 to 24.04) | 23.52 (22.98 to 23.88) | VALID |
+| swing-25 | 23.02 (22.22 to 23.35) | 23.56 (22.17 to 23.69) | VALID |
+| swing-40 | 22.34 (16.70 to 23.43) | 23.14 (23.07 to 23.57) | VALID |
+| flash-crash | 23.05 (20.38 to 23.33) | 22.85 (22.55 to 23.56) | VALID |
+
+Result: within run spread, no cost from the capacity checks.
+Raw: `step1_ab.txt`.
 
 ## Reproduce
 
