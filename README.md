@@ -18,7 +18,7 @@ Full challenge (10 perf + 1 audit per scenario), median M msgs/s, all engines in
 | [CppTrader][cpptrader] | C++ | 13.36 | 12.26 | 12.27 | 13.73 | 14.35 | 12.26 |
 | this repo + own report ring | C++ | 55.36 | 51.06 | 49.06 | 49.46 | 47.42 | 47.42 |
 
-> Last row replaces the harness report queue, no comparator does: not a 1:1 row.
+> Last row replaces the harness report queue, no comparator does: not a 1:1 row. \
 > INVALID: hash and audit PASS, rejected because audit probes took over a quarter of the timed window.
 
 | hardware | |
