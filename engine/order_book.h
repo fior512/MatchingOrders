@@ -8,7 +8,7 @@
 
 // Compile definition picks the default variant: -DOB_LEVEL_INDEX=bitmap3
 #ifndef OB_LEVEL_INDEX
-#define OB_LEVEL_INDEX flat_scan
+#define OB_LEVEL_INDEX bitmap3
 #endif
 
 namespace OB {

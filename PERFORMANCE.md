@@ -16,9 +16,36 @@ Every table names its protocol.
 Scenarios: `static`, `normal`, `swing-25`, `swing-40`, `flash-crash`.
 Worst is the lowest scenario median.
 
+## Full challenge
+
+Protocol FULL, one session, engines run back to back, 2026-12-11.
+Default engine `bitmap3`, every scenario VALID with hash PASS and audit PASS.
+
+| engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
+|---|---|---|---|---|---|---|
+| this repo (`bitmap3`) | 19.53 +- 0.10 | 17.30 +- 0.20 | 17.02 +- 0.07 | 17.07 +- 0.62 | 17.07 +- 0.18 | 17.02 (swing-25) |
+| llc993 | 19.60 +- 0.19 | 14.98 +- 0.22 | 14.29 +- 0.99 | 14.77 +- 1.08 | 15.69 +- 0.37 | 14.29 (swing-25) |
+| cpp_orderbook | 14.11 +- 0.07 | 13.38 +- 0.70 | 13.34 +- 0.07 | 13.45 +- 0.15 | 13.70 +- 0.71 | 13.34 (swing-25) |
+| cpptrader | 13.35 +- 0.06 | 12.27 +- 0.11 | 12.34 +- 0.11 | 12.64 +- 0.41 | 13.04 +- 0.10 | 12.27 (normal) |
+
+Values are median +- sd over 10 runs.
+Trades per scenario, identical for every engine: 827, 62474, 66908, 68803, 70178.
+
+Earlier FULL session, engine before the LevelIndex refactor (flat tick walk), plus comparators:
+
+| engine | static | normal | swing-25 | swing-40 | flash-crash | worst | verdict |
+|---|---|---|---|---|---|---|---|
+| this repo, flat tick walk | 19.94 | 8.98 | 1.46 | 0.85 | 0.50 | 0.50 | VALID |
+| hroptatyr_clob | 5.59 | 6.00 | 5.81 | 6.04 | 6.26 | 5.59 | VALID |
+| liquibook | 0.065 | 6.53 | 4.39 | 7.58 | 4.76 | 0.065 | VALID |
+| quantcup upstream | 14.29 | 12.32 | 2.02 | 1.18 | 0.70 | n/a | INVALID on static, normal |
+| geseq | 5.19 | 2.73 | 4.32 | 4.34 | 4.43 | n/a | INVALID on all 5 |
+
+INVALID: audit probes took more than a quarter of the timed window (`docs/ANTI_CHEAT.md` of the benchmark).
+
 ## (a) Level index variants
 
-Selected at compile time with `-DOB_LEVEL_INDEX=<variant>`, default `flat_scan` (`engine/order_book.h`).
+Selected at compile time with `-DOB_LEVEL_INDEX=<variant>`, default `bitmap3` (`engine/order_book.h`).
 
 ### Mechanism
 
@@ -408,3 +435,16 @@ p10 and p90 are from the run that holds the median.
 | `TernBinTop::ChooseSplit` missing `++tern_levels` | top stage | `FAIL top tern_global N=33 build Find(122936) ref=16 got=15`, also `tern_subtree`, `tern_global_branchy` |
 | `RootRange::CloseTop` without `RebuildTop` | keyindex stage | `FAIL root_eytzinger keyindex op=127048 FindTop(234653) ref=693 got=694`, also `root_tern_global`, `root_stree16` |
 | same bug, book streams only (`--book-only`) | none | release build segfaults in `Erase` `memmove` (`ASSUME` violated), no divergence line |
+
+## Reproduce
+
+| item | command or path |
+|---|---|
+| adapter per variant | `build/meb_adapter_<variant>.so`, built by `add_meb_adapter` in `meb/CMakeLists.txt` |
+| root_range counters | `build/meb_adapter_root_range_stats.so` (`-DOB_TOP_STATS`) |
+| comparators of the earlier FULL session | `bash additional_references/<name>_adapter/build.sh` for `hroptatyr_clob`, `geseq` in `third_party/meb` |
+| ITCH sample | `curl -r 0-52428800 -o testdata/itch_sample.gz "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/08302019.NASDAQ_ITCH50.gz" && zcat testdata/itch_sample.gz > testdata/itch_sample.bin` |
+| liquibook for compare_* | `third_party/liquibook` if present, else `FetchContent` at `2427613b32f1667abae68a01df6af9ba8270f8e7` |
+| COMPARE | `./build/compare_book testdata/itch_sample.bin 64 2`, `./build/compare_e2e testdata/itch_sample.bin 16 2` |
+| MICRO | `./build/top_search_bench 2 7` |
+| sanitizer build | `cmake -G Ninja -B build-asan -DCMAKE_BUILD_TYPE=Debug && ninja -C build-asan` |
