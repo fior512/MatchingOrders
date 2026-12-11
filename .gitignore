@@ -7,3 +7,4 @@ testdata/
 *.wal
 .serena/
 third_party/
+CLAUDE.md
