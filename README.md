@@ -5,8 +5,7 @@ Forked from [ajtulloch/quantcup-orderbook](https://github.com/ajtulloch/quantcup
 
 ## Result
 
-[matching-engine-benchmark][meb] at commit `424e4e5`: conformance 34/34, VALID on all 5 scenarios.
-Full challenge (10 perf + 1 audit per scenario), median M msgs/s, all engines in one session on one box.
+[matching-engine-benchmark][meb] at commit `424e4e5`, median M msgs/s, all engines in one session on one box.
 
 | engine | lang | static | normal | swing-25 | swing-40 | flash-crash | worst |
 |---|---|---|---|---|---|---|---|
