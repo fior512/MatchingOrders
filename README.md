@@ -20,23 +20,32 @@ Engine internals: [DATAFLOW.md](DATAFLOW.md).
 
 ## Features vs comparators
 
-`ENG` = engine native, `ADP` = done by the meb adapter, `N` = missing.
 Read from the comparator sources and adapters cloned by meb at commit `424e4e5`.
+lcv3 source is not cloned, its column comes from its meb adapter only.
 
-| feature | used by meb | this repo | llc993 | cpp_orderbook | CppTrader |
+### Features used by the benchmark
+
+| | ours | llc993 | cpp_orderbook | CppTrader | lcv3 |
 |---|---|---|---|---|---|
-| limit order | yes | ENG | ENG | ENG | ENG |
-| IOC | yes, 15% of orders | ADP (add then cancel) | ENG | ENG | ENG |
-| modify (cancel + reinsert) | yes, 20% of resting orders | ADP | ENG | ADP | ENG |
-| execution reports (ack, fill, cancel, reject) | yes, inside the timer | ADP | partial | ENG | partial |
-| client order id map, reject of unknown id | yes | ADP | ENG | ENG | ENG |
-| best bid, best ask, depth at price | yes, audit | ENG | ENG | ENG | ENG |
-| market, FOK, AON | no | N | partial | ENG | ENG |
-| iceberg, stop, post-only | no | N | partial | partial | ENG |
-| reduce qty keeping priority | no | N | ENG | N | ENG |
-| market data feed, book snapshot | no | N | snapshot | partial | ENG |
-| multi symbol engine | no | via `shard.h` | ENG | N | ENG |
-| gateway, risk, WAL | no | ENG | risk, journal, snapshot | N | N |
+| limit order | Y | Y | Y | Y | Y |
+| native IOC | N (adapter: add then cancel) | Y | Y | Y | Y |
+| modify (cancel + reinsert) | N (adapter) | Y | N (adapter) | Y | Y |
+| native execution reports | N (adapter) | partial | Y | partial | Y |
+| client order id map in engine | N (adapter) | Y | Y | Y | N (adapter) |
+
+### Features beyond the benchmark
+
+| | ours | llc993 | cpp_orderbook | CppTrader |
+|---|---|---|---|---|
+| market, FOK, AON | N | partial | market, FOK, AON partial | Y |
+| iceberg, stop, post-only, GTD | N | partial (not wired in) | post-only partial | iceberg, stop, trailing |
+| reduce qty keeping priority | N | Y | N | Y |
+| market data feed (L1/L2/L3) | N | N | N | Y |
+| book snapshot | N (best bid, best ask, depth at price only) | Y | partial | Y |
+| multi symbol in engine | N (via `shard.h`) | Y | N | Y |
+| multi-core | Y | Y | N | N |
+| gateway, risk, WAL | Y (gateway only) | risk, journal, snapshot | N | N |
+| self trade prevention | partial (silent cancel of resting) | N | N | N |
 
 ## Roadmap
 
