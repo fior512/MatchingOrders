@@ -616,6 +616,7 @@ Protocol AB, M msgs/s median, old = previous row state, every run VALID.
 | what was tried | why | static | normal | swing-25 | swing-40 | flash-crash | kept | raw |
 |---|---|---|---|---|---|---|---|---|
 | `Emit` builds `me_report_t` as 4 x 16 B `_mm_storeu_si128` rows, old: zeroed local + field stores | transport copies the report with 16 B loads, narrow stores block store forwarding | 23.61 to 31.70 | 22.77 to 30.33 | 22.77 to 29.33 | 23.05 to 29.63 | 23.42 to 29.13 | yes | `step4a_ab.txt` |
+| prefault: `madvise(MADV_POPULATE_WRITE)` on `size_`, `next_`, `slot_`, `client_id_`, both ladders at `engine_init`; window page faults 838 to 545 (`getrusage(RUSAGE_THREAD)`, remaining are harness queue pages and level index) | first touch faults of the arena inside the timed window | 31.54 to 32.40 | 30.61 to 30.58 | 29.53 to 29.64 | 29.58 to 29.77 | 29.10 to 29.25 | no, inside run spread except static (+2.7%, ranges touch) | `step4b_ab.txt`, `step4b_faults.txt` |
 
 ## Reproduce
 
