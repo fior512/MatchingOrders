@@ -30,30 +30,30 @@ Box for every number below: AMD Ryzen 5 7600X (Zen 4), cpu governor `powersave`,
 The `meb (old engine)` row is the engine before the LevelIndex refactor (flat tick walk).
 No full challenge exists for the current LevelIndex variants.
 
-| engine | static | normal | swing-25 | swing-40 | flash-crash | worst | verdict |
-|---|---|---|---|---|---|---|---|
-| llc993 (Rust) | 19.21 | 14.77 | 14.01 | 15.13 | 15.37 | 14.01 (swing-25) | VALID |
-| cpp_orderbook | 14.09 | 13.35 | 13.21 | 13.45 | 13.65 | 13.21 (swing-25) | VALID |
-| cpptrader | 13.29 | 12.29 | 12.25 | 12.56 | 9.18 | 9.18 (flash-crash) | VALID |
-| hroptatyr_clob | 5.59 | 6.00 | 5.81 | 6.04 | 6.26 | 5.59 (static) | VALID |
-| meb (old engine, flat tick walk) | 19.94 | 8.98 | 1.46 | 0.85 | 0.50 | 0.50 (flash-crash) | VALID |
-| liquibook | 0.065 | 6.53 | 4.39 | 7.58 | 4.76 | 0.065 (static) | VALID |
-| quantcup upstream (u32 price patch) | 14.29 | 12.32 | 2.02 | 1.18 | 0.70 | n/a | INVALID on static, normal |
-| geseq | 5.19 | 2.73 | 4.32 | 4.34 | 4.43 | n/a | INVALID on all 5 |
+| engine | static | normal | swing-25 | swing-40 | flash-crash | verdict |
+|---|---|---|---|---|---|---|
+| llc993 (Rust) | 19.21 | 14.77 | **14.01** | 15.13 | 15.37 | VALID |
+| cpp_orderbook | 14.09 | 13.35 | **13.21** | 13.45 | 13.65 | VALID |
+| cpptrader | 13.29 | 12.29 | 12.25 | 12.56 | **9.18** | VALID |
+| hroptatyr_clob | **5.59** | 6.00 | 5.81 | 6.04 | 6.26 | VALID |
+| meb (old engine, flat tick walk) | 19.94 | 8.98 | 1.46 | 0.85 | **0.50** | VALID |
+| liquibook | **0.065** | 6.53 | 4.39 | 7.58 | 4.76 | VALID |
+| quantcup upstream (u32 price patch) | 14.29 | 12.32 | 2.02 | 1.18 | **0.70** | n/a | INVALID on static, normal |
+| geseq | 5.19 | **2.73** | 4.32 | 4.34 | 4.43 | n/a | INVALID on all 5 |
 
 INVALID rows: the harness gates a run INVALID when audit probes take more than a quarter of the timed window (`docs/ANTI_CHEAT.md`).
 Recorded `excluded_frac` in the static perf result files: quantcup 0.71, geseq 0.59.
 
 ### Same box, 3-run screen of the LevelIndex variants (median of 3 `harness --mode perf` runs, M msgs/s, scenario then run then variant interleaved)
 
-| variant | static | normal | swing-25 | swing-40 | flash-crash | worst |
-|---|---|---|---|---|---|---|
-| baseline (pre refactor engine) | 19.98 | 11.60 | 1.81 | 1.05 | 0.63 | 0.63 |
-| flat_scan (default) | 19.72 | 14.81 | 3.95 | 2.51 | 1.55 | 1.55 |
-| bitmap3 | 19.52 | 17.18 | 16.79 | 16.93 | 16.87 | 16.79 |
-| sorted_vector | 19.70 | 16.96 | 16.68 | 16.78 | 16.81 | 16.68 |
-| root_range | 17.78 | 14.93 | 14.60 | 14.23 | 10.59 | 10.59 |
-| rbtree | 18.12 | 14.53 | 14.00 | 13.85 | 9.39 | 9.39 |
+| variant | static | normal | swing-25 | swing-40 | flash-crash |
+|---|---|---|---|---|---|
+| baseline (fork) | 19.98 | 11.60 | 1.81 | 1.05 | **0.63** |
+| flat scan | 19.72 | 14.81 | 3.95 | 2.51 | **1.55** |
+| bitmap3 | 19.52 | 17.18 | **16.79** | 16.93 | 16.87 |
+| sorted vec | 19.70 | 16.96 | **16.68** | 16.78 | 16.81 |
+| BST2range | 17.78 | 14.93 | 14.60 | 14.23 | **10.59** |
+| rbtree | 18.12 | 14.53 | 14.00 | 13.85 | **9.39** |
 
 The screen shows the flash-crash scenario last, all variants slowed there.
 Per run values and the re-run of that scenario are in [PERFORMANCE.md](PERFORMANCE.md).
@@ -64,7 +64,6 @@ Worst case M msgs/s, seed 23, AWS Graviton4 (Neoverse-V2), median of 10 trials, 
 
 | engine | worst case |
 |---|---|
-| FlashOne (publisher reference, closed) | 103.39 |
 | lcv3 | 9.25 |
 | e820 | 8.19 |
 | geseq/cpp-orderbook | 7.94 |
