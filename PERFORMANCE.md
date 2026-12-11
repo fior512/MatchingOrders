@@ -609,6 +609,14 @@ Split of the gain into native features and `Emit` codegen:
 | not separable | the gain is the move itself: no `order_slots` layer (32 MB random access on cancel), 1 callback per fill instead of 2 `execution()` calls, no taker and maker bookkeeping in the adapter, native IOC without `cancel(engine_id)` |
 | per item split | not measured, needs per item reimplementation of the old adapter |
 
+### Optimization steps
+
+Protocol AB, M msgs/s median, old = previous row state, every run VALID.
+
+| what was tried | why | static | normal | swing-25 | swing-40 | flash-crash | kept | raw |
+|---|---|---|---|---|---|---|---|---|
+| `Emit` builds `me_report_t` as 4 x 16 B `_mm_storeu_si128` rows, old: zeroed local + field stores | transport copies the report with 16 B loads, narrow stores block store forwarding | 23.61 to 31.70 | 22.77 to 30.33 | 22.77 to 29.33 | 23.05 to 29.63 | 23.42 to 29.13 | yes | `step4a_ab.txt` |
+
 ## Reproduce
 
 | item | command or path |
