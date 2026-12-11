@@ -40,6 +40,7 @@ Upstream walks the price ladder tick by tick, so throughput collapses as the boo
 |---|---|
 | [PERFORMANCE.md](PERFORMANCE.md) | variants, optimization steps, build flags per engine, profiles, [liquibook][liquibook] head to head |
 | [DATAFLOW.md](DATAFLOW.md) | engine internals, gateway, WAL, sharding |
+| [ROADMAP.md](ROADMAP.md) | planned work |
 
 ## Features vs comparators
 
@@ -68,13 +69,6 @@ From comparator sources and adapters cloned by meb at `424e4e5`. lcv3 column: it
 | multi-core | Y | Y | N | N |
 | gateway, risk, WAL | gateway only | risk, journal, snapshot | N | N |
 | self trade prevention | partial (silent cancel of resting) | N | N | N |
-
-## Roadmap
-
-| item | why |
-|---|---|
-| CI runs `query_test`, `level_index_test`, `self_trade_test`, `native_ops_test`, TSan job | only `test` runs in CI |
-| market, FOK, post-only, reduce keeping priority, L2 snapshot, market data feed | parity with CppTrader, not exercised by meb |
 
 ## Build
 
