@@ -1,6 +1,10 @@
 // Native ops (NewOrder/Cancel/Modify + reports + client id map) on every LevelIndex,
 // directed cases plus differential fuzz against a linear-scan reference.
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -19,7 +23,7 @@ using OB::ReportType;
 using OB::Side;
 using OB::Tif;
 
-constexpr uint32_t MAP_LOG2 = 12;
+constexpr uint32_t MAX_LIVE_COUNT = 64;
 
 struct VectorSink {
   std::vector<Report> reports;
@@ -49,7 +53,7 @@ bool isTrade(const Report& report, uint64_t sequence, uint64_t maker, uint64_t t
 template <OB::LevelIndex c_index>
 std::unique_ptr<OB::BasicOrderBook<c_index>> makeBook() {
   auto book = std::make_unique<OB::BasicOrderBook<c_index>>();
-  book->InitializeNative(MAP_LOG2);
+  book->InitializeNative(MAX_LIVE_COUNT);
   return book;
 }
 
@@ -311,6 +315,79 @@ struct Reference {
   }
 };
 
+// true if f() dies by SIGABRT in a forked child (failLoud), stderr muted
+template <typename F>
+bool aborts(F&& f) {
+  const pid_t pid = fork();
+  if (pid == 0) {
+    if (std::freopen("/dev/null", "w", stderr) == nullptr) _exit(2);
+    f();
+    _exit(0);
+  }
+  int status = 0;
+  if (waitpid(pid, &status, 0) != pid) return false;
+  return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+}
+
+// each rest + cancel burns one arena slot, ids are never recycled
+void burnArena(OB::OrderBook& book, VectorSink& sink, bool use_modify) {
+  book.NewOrder(makeOrder(0, 1, Side::bid, 100, 1), sink);
+  for (uint64_t op_idx = 1;; ++op_idx) {
+    sink.reports.clear();
+    if (use_modify) {
+      book.Modify(makeOrder(op_idx, 1, Side::bid, 100, 1), sink);
+    } else {
+      book.NewOrder(makeOrder(op_idx, 2, Side::bid, 100, 1), sink);
+      book.Cancel(op_idx, 2, sink);
+    }
+  }
+}
+
+// precondition violations fail loud, never silently orphan or drop an order
+int failLoudChecks() {
+  int failures = 0;
+  auto restDistinct = [](uint32_t max_live_count, uint32_t order_count) {
+    auto book = std::make_unique<OB::OrderBook>();
+    book->InitializeNative(max_live_count);
+    VectorSink sink;
+    for (uint32_t idx = 0; idx < order_count; ++idx) book->NewOrder(makeOrder(idx, idx + 1, Side::bid, 100, 1), sink);
+  };
+  failures += !check("map: max_live_count rests fit", !aborts([&] { restDistinct(8, 8); }));
+  failures += !check("map: rest past max_live_count aborts", aborts([&] { restDistinct(8, 9); }));
+
+  auto restTwice = [](Side first, Side second) {
+    auto book = std::make_unique<OB::OrderBook>();
+    book->InitializeNative(MAX_LIVE_COUNT);
+    VectorSink sink;
+    book->NewOrder(makeOrder(1, 5, first, 100, 3), sink);
+    book->NewOrder(makeOrder(2, 5, second, 101, 3), sink);
+  };
+  failures += !check("dup id: same side aborts", aborts([&] { restTwice(Side::bid, Side::bid); }));
+  failures += !check("dup id: other side aborts", aborts([&] { restTwice(Side::bid, Side::ask); }));
+  failures += !check("dup id: taker that fills fully is not a duplicate",
+                     !aborts([&] {
+                       auto book = std::make_unique<OB::OrderBook>();
+                       book->InitializeNative(MAX_LIVE_COUNT);
+                       VectorSink sink;
+                       book->NewOrder(makeOrder(1, 5, Side::ask, 100, 3), sink);
+                       book->NewOrder(makeOrder(2, 5, Side::bid, 100, 3), sink);
+                     }));
+
+  failures += !check("arena: rest past kMaxNumOrders aborts", aborts([] {
+                       auto book = std::make_unique<OB::OrderBook>();
+                       book->InitializeNative(MAX_LIVE_COUNT);
+                       VectorSink sink;
+                       burnArena(*book, sink, false);
+                     }));
+  failures += !check("arena: modify reinsert past kMaxNumOrders aborts", aborts([] {
+                       auto book = std::make_unique<OB::OrderBook>();
+                       book->InitializeNative(MAX_LIVE_COUNT);
+                       VectorSink sink;
+                       burnArena(*book, sink, true);
+                     }));
+  return failures;
+}
+
 bool sameReports(const std::vector<Report>& lhs, const std::vector<Report>& rhs) {
   return lhs.size() == rhs.size() && (lhs.empty() || std::memcmp(lhs.data(), rhs.data(), lhs.size() * sizeof(Report)) == 0);
 }
@@ -367,9 +444,9 @@ int fuzzChecks() {
 
 // ClientMap vs unordered_map, keys forced into few home buckets (probe chains, wraparound shifts)
 int clientMapFuzz() {
-  constexpr uint32_t LOG2 = 6;
+  constexpr uint32_t MAX_LIVE = 32;
   OB::ClientMap map;
-  map.Init(LOG2);
+  map.Init(MAX_LIVE);
   std::unordered_map<uint64_t, uint32_t> model;
   std::mt19937_64 rng(99);
   std::vector<uint64_t> pool;
@@ -379,7 +456,7 @@ int clientMapFuzz() {
   for (uint32_t step = 0; step < 200000; ++step) {
     const uint64_t key = pool[rng() % pool.size()];
     const uint32_t action = rng() % 3;
-    if (action == 0 && map.HasRoom()) {
+    if (action == 0 && model.count(key) == 0 && model.size() < MAX_LIVE) {
       const uint32_t slot = 1 + uint32_t(rng() % 1000);
       map.Insert(key, slot, slot ^ 5u);
       model[key] = slot;
@@ -412,6 +489,8 @@ int runAll(std::index_sequence<idx...>) {
 
 int main() {
   int failures = clientMapFuzz();
+  printf("fail loud\n");
+  failures += failLoudChecks();
   failures += runAll(std::make_index_sequence<size_t(OB::LevelIndex::count)>{});
   printf(failures == 0 ? "PASS\n" : "%d check(s) failed\n", failures);
   return failures == 0 ? 0 : 1;

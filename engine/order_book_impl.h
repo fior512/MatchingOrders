@@ -76,9 +76,9 @@ void BasicOrderBook<c_index>::initialize() {
 }
 
 template <LevelIndex c_index>
-void BasicOrderBook<c_index>::InitializeNative(uint32_t map_capacity_log2) {
+void BasicOrderBook<c_index>::InitializeNative(uint32_t max_live_count) {
   initialize();
-  client_map_.Init(map_capacity_log2);
+  client_map_.Init(max_live_count);
 }
 
 template <LevelIndex c_index>
@@ -320,14 +320,13 @@ uint32_t BasicOrderBook<c_index>::MatchNative(const Order& order, Sink& sink) {
 
 template <LevelIndex c_index>
 template <Side c_side>
-bool BasicOrderBook<c_index>::RestNative(const Order& order, uint32_t qty) {
-  if (!client_map_.HasRoom() || curOrderID_ + 1 >= static_cast<uint32_t>(kMaxNumOrders)) return false;
+void BasicOrderBook<c_index>::RestNative(const Order& order, uint32_t qty) {
+  if (curOrderID_ + 1 >= static_cast<uint32_t>(kMaxNumOrders)) failLoud("order arena full: kMaxNumOrders rests per run");
   const uint32_t id = ++curOrderID_;
   size_[id] = qty;
   client_id_[id] = order.client_id;
   AppendOrder<c_side>(c_side == Side::bid ? bid_ : ask_, order.price, id);
   client_map_.Insert(order.client_id, id, order.price | (c_side == Side::ask ? SLOT_ASK_BIT : 0));
-  return true;
 }
 
 template <LevelIndex c_index>
@@ -356,15 +355,16 @@ void BasicOrderBook<c_index>::NewOrder(const Order& order, Sink& sink) {
   }
   if (remaining == 0) return;
 
-  bool rested = false;
   switch (order.tif) {
     case Tif::gtc:
-      rested = order.side == Side::bid ? RestNative<Side::bid>(order, remaining)
-                                       : RestNative<Side::ask>(order, remaining);
-      break;
+      if (order.side == Side::bid) {
+        RestNative<Side::bid>(order, remaining);
+      } else {
+        RestNative<Side::ask>(order, remaining);
+      }
+      return;
     case Tif::ioc: break;
   }
-  if (rested) return;
   sink.Emit(makeReport(ReportType::cancel_ack, order.sequence, order.client_id, side, order.price, remaining));
 }
 
