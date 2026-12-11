@@ -11,23 +11,15 @@ Full challenge (10 perf + 1 audit per scenario), median M msgs/s, all engines in
 | engine | lang | static | normal | swing-25 | swing-40 | flash-crash | worst |
 |---|---|---|---|---|---|---|---|
 | this repo (`bitmap3`) | C++ | 31.70 | 32.06 | 31.05 | 31.22 | 30.54 | **30.54** |
+| [ajtulloch/quantcup-orderbook][upstream] | 14.29 (INVALID) | 12.32 (INVALID) | 2.02 | 1.18 | 0.70 | 0.70 |
 | [lcv3][lcv3] | C++ | 19.96 | 16.99 | 16.85 | 17.22 | 17.49 | 16.85 |
 | [llc993][llc993] | Rust | 19.51 | 14.94 | 14.24 | 14.73 | 15.48 | 14.24 |
 | [cpp_orderbook][cpp_orderbook] | C++ | 14.07 | 13.37 | 13.34 | 13.43 | 13.68 | 13.34 |
 | [CppTrader][cpptrader] | C++ | 13.36 | 12.26 | 12.27 | 13.73 | 14.35 | 12.26 |
-| this repo + own report ring (`meb_adapter_transport.so`) | C++ | 55.36 | 51.06 | 49.06 | 49.46 | 47.42 | 47.42 |
+| this repo + own report ring | C++ | 55.36 | 51.06 | 49.06 | 49.46 | 47.42 | 47.42 |
 
-Last row replaces the harness report queue, no comparator does: not a 1:1 row.
-
-Against the upstream it started from, meb baseline `quantcup`, same box, earlier session, 10 perf + 1 audit:
-
-| engine | static | normal | swing-25 | swing-40 | flash-crash | worst |
-|---|---|---|---|---|---|---|
-| [ajtulloch/quantcup-orderbook][upstream] | 14.29 (INVALID) | 12.32 (INVALID) | 2.02 | 1.18 | 0.70 | 0.70 |
-| this repo | 31.70 | 32.06 | 31.05 | 31.22 | 30.54 | 30.54 (43.6x) |
-
-INVALID: hash and audit PASS, rejected because audit probes took over a quarter of the timed window.
-Upstream walks the price ladder tick by tick, so throughput collapses as the book spreads (swing, flash-crash).
+> Last row replaces the harness report queue, no comparator does: not a 1:1 row.
+> INVALID: hash and audit PASS, rejected because audit probes took over a quarter of the timed window.
 
 | hardware | |
 |---|---|
