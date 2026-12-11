@@ -154,7 +154,7 @@ Source: wal/wal.h, Wal::commit() / Wal::replay().
 Logs commands, never executions.
 Matching is fully deterministic: fixed arena, monotonic order id, FIFO per price level, no clock or RNG in the matching path.
 Replaying the same command sequence into a fresh book reproduces it exactly.
-One write() plus one fdatasync() per batch, not per order, is the difference between roughly 10^3 and 10^6 orders/s.
+One write() plus one fdatasync() per batch, not per order.
 
 ```mermaid
 flowchart TD
@@ -216,7 +216,7 @@ flowchart TD
     ring -->|"acquire load on producer_pos_,<br/>consume() copies up to kBatchSize Commands"| dispatch2{"Command.type"}
     dispatch2 -->|"Add"| dolimit[["OrderBook::limit(order)<br/>section 6"]]
     dispatch2 -->|"Cancel"| docancel["OrderBook::cancel(orderid):<br/>lazy, size_[id] = 0"]
-    dispatch2 -->|"Reset"| doreset["OrderBook::initialize():<br/>only for fixed-feed replay benches, unused by gateway.cpp"]
+    dispatch2 -->|"Reset"| doreset["OrderBook::initialize():<br/>unused by gateway.cpp"]
     dolimit --> processed[("processed_: atomic uint64,<br/>release store after each drained batch")]
     docancel --> processed
     doreset --> processed
@@ -227,8 +227,8 @@ flowchart TD
 
 | Constant | Value | Why |
 |---|---|---|
-| kBatchSize | 256 | per-message SPSC traffic was a measured cost in the original harness, this amortizes it across N shards and lanes |
-| kQueueCapacity | 2^21 | holds tens of full-feed replays queued at once for matching-only benchmark preload, costs virtual memory, not touched pages |
+| kBatchSize | 256 | amortizes per-message SPSC traffic across N shards and lanes |
+| kQueueCapacity | 2^21 | holds tens of full-feed replays queued at once, costs virtual memory, not touched pages |
 
 ## 6. Matching engine internals: price-time priority
 
@@ -276,8 +276,8 @@ flowchart TD
 
 | Data structure | Shape | Sizing |
 |---|---|---|
-| size_[] / trader_[] / next_[] | parallel flat C arrays, indexed by order id | kMaxNumOrders = 2,000,000 per symbol, about 33 MB per book |
-| bid_.level[] / ask_.level[] | Level{head,tail} per price, indexed directly by price | kMaxPrice + 1 entries, kMaxPrice = 65535 |
+| size_[] / trader_[] / next_[] | parallel flat C arrays, indexed by order id | kMaxNumOrders = 2,000,000 per symbol, about 44 MB per book |
+| bid_.level[] / ask_.level[] | Level{head,tail} per price, indexed directly by price | kNumPricePoints = 262144 entries, kMaxPrice = kNumPricePoints - 1 (empty-ask sentinel) |
 | touched[] / nTouched | levels dirtied this run, reset lazily instead of a full ladder memset | sized to kMaxNumOrders, unconditionally safe |
 
 ## 7. Execution report path: crossing the thread boundary
@@ -296,7 +296,7 @@ flowchart TD
     buildrep --> pushloop{{"gOutbound.push(rep): Vyukov SPSC,<br/>per-slot seq atomic, spin_pause() and retry<br/>on full rather than block"}}
   end
 
-  pushloop --> outq[("gOutbound: SpscQueue of ExecReport,<br/>capacity 65,536 -- raised from 4,096 after<br/>profiling showed the producer-side spin-yield<br/>at 22.7% of syscall time under load")]
+  pushloop --> outq[("gOutbound: SpscQueue of ExecReport,<br/>capacity 65,536")]
 
   subgraph gwside["gateway thread"]
     outq -->|"pop(), up to 8192 per epoll iteration"| drainfn["drainExecutions()"]

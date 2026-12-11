@@ -162,12 +162,12 @@ int main(int argc, char** argv) {
   }
 
   // Real: 8-byte stock, u32 price, 4 decimals (max ~429496.7295).
-  // Engine: 4-char Field, uint16 t_price, 2 decimals (max 655.35).
+  // Engine: 4-char Field, uint32 t_price, 2 decimals (max 2621.42).
   long long add_total = 0;
   long long symbol_truncates =
       0;  // real symbol >4 chars, engine's Field can't hold it
   long long price_overflows =
-      0;  // real price, at 2 decimals, exceeds t_price's uint16 range
+      0;  // real price, at 2 decimals, exceeds the engine ladder range
   long long price_loses_precision =
       0;  // real price has non-zero 3rd/4th decimal digit
 
