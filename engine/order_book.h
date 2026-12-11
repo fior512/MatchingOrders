@@ -33,9 +33,9 @@ class BasicOrderBook {
 
   void initialize();
 
-  // initialize() + client id map sized 2^map_capacity_log2 entries (live <= half).
+  // initialize() + client id map for up to max_live_count resting orders.
   // Native ops only, never mixed with limit()/cancel() on one book.
-  void InitializeNative(uint32_t map_capacity_log2 = DEFAULT_CLIENT_MAP_LOG2);
+  void InitializeNative(uint32_t max_live_count = kMaxLiveOrders);
 
   void shutdown();
 
@@ -45,8 +45,9 @@ class BasicOrderBook {
   void cancel(t_orderid orderid);
 
   // Native path, Sink::Emit(const Report&) per report. Definitions: order_book_impl.h.
-  // NewOrder: order_ack, trades, ioc residual -> cancel_ack. Residual of a gtc order that
-  // finds no room (map or arena full) is reported like an ioc residual.
+  // NewOrder: order_ack, trades, ioc residual -> cancel_ack. Aborts (failLoud) if the gtc
+  // residual finds no room (live count > max_live_count, arena full) or client_id is
+  // already resting: the API defines no reject for either.
   template <typename Sink>
   void NewOrder(const Order& order, Sink& sink);
 
@@ -75,9 +76,7 @@ class BasicOrderBook {
   static constexpr Membership c_membership = LEVEL_INDEX_RECIPE[size_t(c_index)].membership;
   static constexpr bool c_tracked = c_membership == Membership::tracked;
 
-  // half-full at kMaxLiveOrders resting orders
-  static constexpr uint32_t DEFAULT_CLIENT_MAP_LOG2 = 17;
-  static_assert((1u << DEFAULT_CLIENT_MAP_LOG2) >= 2 * kMaxLiveOrders, "map load <= 1/2");
+  static_assert((size_t(1) << ClientMap::CapacityLog2(kMaxLiveOrders)) >= 2 * size_t(kMaxLiveOrders), "map load <= 1/2");
 
   // slot_[id] = price | side bit, so cancel finds its level (tracked only)
   static constexpr uint32_t SLOT_ASK_BIT = 1u << 31;
@@ -137,9 +136,9 @@ class BasicOrderBook {
   template <Side c_side, typename Sink>
   uint32_t MatchNative(const Order& order, Sink& sink);
 
-  // rests qty on the own ladder + map, false if no room (map or arena full)
+  // rests qty on the own ladder + map, aborts if the arena or map is full
   template <Side c_side>
-  bool RestNative(const Order& order, uint32_t qty);
+  void RestNative(const Order& order, uint32_t qty);
 
   // size_ = 0 (+ level count for tracked), map entry stays for the caller
   void RemoveResting(const ClientMap::Entry& entry);

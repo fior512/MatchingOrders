@@ -10,6 +10,7 @@ namespace OB {
 
 // Resting client id -> internal slot. Open addressing, linear probing,
 // backward-shift erase (no tombstones), power of 2 capacity, load <= 1/2.
+// Bounded by max_live_count: inserting past it, or a key already present, aborts.
 class ClientMap {
  public:
   // slot 0 = empty, internal slots start at 1 so every u64 key is valid
@@ -19,8 +20,14 @@ class ClientMap {
     uint32_t price_side;  // caller payload, price | side bit
   };
 
-  void Init(uint32_t capacity_log2) {
-    ASSUME(capacity_log2 >= 1 && capacity_log2 < 32);
+  // capacity >= 2 * max_live_count, so load <= 1/2 whenever Insert succeeds
+  static constexpr uint32_t CapacityLog2(uint32_t max_live_count) {
+    return 64 - static_cast<uint32_t>(__builtin_clzll(2ull * max_live_count - 1));
+  }
+
+  void Init(uint32_t max_live_count) {
+    ASSUME(max_live_count >= 1 && max_live_count <= (1u << 30));
+    const uint32_t capacity_log2 = CapacityLog2(max_live_count);
     if (capacity_log2 != capacity_log2_) {
       entries_ = std::make_unique<Entry[]>(size_t(1) << capacity_log2);
       capacity_log2_ = capacity_log2;
@@ -29,10 +36,9 @@ class ClientMap {
     }
     mask_ = (size_t(1) << capacity_log2) - 1;
     shift_ = 64 - capacity_log2;
+    max_live_count_ = max_live_count;
     live_count_ = 0;
   }
-
-  bool HasRoom() const { return live_count_ <= mask_ / 2; }
 
   Entry* Find(uint64_t key) {
     for (size_t idx = Home(key);; idx = (idx + 1) & mask_) {
@@ -42,13 +48,14 @@ class ClientMap {
     }
   }
 
-  // same key present: payload overwritten
   void Insert(uint64_t key, uint32_t slot, uint32_t price_side) {
     ASSUME(slot != 0);
+    if (live_count_ >= max_live_count_) failLoud("client map full: resting orders exceed max_live_count");
     size_t idx = Home(key);
     while (entries_[idx].slot != 0 && entries_[idx].key != key) idx = (idx + 1) & mask_;
-    live_count_ += entries_[idx].slot == 0;
+    if (entries_[idx].slot != 0) failLoud("client id already resting");
     entries_[idx] = Entry{key, slot, price_side};
+    ++live_count_;
   }
 
   void Erase(uint64_t key) {
@@ -78,6 +85,7 @@ class ClientMap {
   size_t mask_ = 0;
   uint32_t shift_ = 0;
   uint32_t capacity_log2_ = 0;
+  uint32_t max_live_count_ = 0;
   uint32_t live_count_ = 0;
 };
 
