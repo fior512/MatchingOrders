@@ -10,7 +10,7 @@ Forked from [ajtulloch/quantcup-orderbook](https://github.com/ajtulloch/quantcup
 | engine | lang | static | normal | swing-25 | swing-40 | flash-crash | worst |
 |---|---|---|---|---|---|---|---|
 | this repo | C++ | 31.70 | 32.06 | 31.05 | 31.22 | 30.54 | **30.54** |
-| [ajtulloch/quantcup-orderbook][upstream] | 14.29 (INVALID) | 12.32 (INVALID) | 2.02 | 1.18 | 0.70 | 0.70 |
+| [ajtulloch][upstream] (upstream) | 14.29 (INVALID) | 12.32 (INVALID) | 2.02 | 1.18 | 0.70 | 0.70 |
 | [lcv3][lcv3] | C++ | 19.96 | 16.99 | 16.85 | 17.22 | 17.49 | 16.85 |
 | [llc993][llc993] | Rust | 19.51 | 14.94 | 14.24 | 14.73 | 15.48 | 14.24 |
 | [cpp_orderbook][cpp_orderbook] | C++ | 14.07 | 13.37 | 13.34 | 13.43 | 13.68 | 13.34 |
