@@ -55,7 +55,7 @@ From comparator sources and adapters cloned by meb at `424e4e5`. lcv3 column: it
 | reduce qty keeping priority | N | Y | N | Y |
 | market data feed (L1/L2/L3) | N | N | N | Y |
 | book snapshot | N (best bid, best ask, depth at price) | Y | partial | Y |
-| multi symbol in engine | N (via `shard.h`) | Y | N | Y |
+| multi symbol in engine | Y | Y | N | Y |
 | multi-core | Y | Y | N | N |
 | gateway, risk, WAL | gateway only | risk, journal, snapshot | N | N |
 | self trade prevention | partial (silent cancel of resting) | N | N | N |
