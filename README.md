@@ -5,7 +5,7 @@ Forked from [ajtulloch/quantcup-orderbook](https://github.com/ajtulloch/quantcup
 
 ## Result
 
-[matching-engine-benchmark][meb] at commit `424e4e5`, median M msgs/s, all engines in one session on one box.
+[matching-engine-benchmark][meb] at commit `424e4e5`, median M msgs/s.
 
 | engine | lang | static | normal | swing-25 | swing-40 | flash-crash | worst |
 |---|---|---|---|---|---|---|---|
@@ -17,8 +17,6 @@ Forked from [ajtulloch/quantcup-orderbook](https://github.com/ajtulloch/quantcup
 | [CppTrader][cpptrader] | C++ | 13.36 | 12.26 | 12.27 | 13.73 | 14.35 | 12.26 |
 | this repo + own report ring | C++ | 55.36 | 51.06 | 49.06 | 49.46 | 47.42 | 47.42 |
 
-
-
 | hardware | |
 |---|---|
 | CPU | AMD Ryzen 5 7600X (Zen 4), 6C/12T, max 5.46 GHz, L2 6 MiB, L3 32 MiB |
@@ -28,37 +26,40 @@ Forked from [ajtulloch/quantcup-orderbook](https://github.com/ajtulloch/quantcup
 
 | doc | content |
 |---|---|
-| [PERFORMANCE.md](PERFORMANCE.md) | variants, optimization steps, build flags per engine, profiles, [liquibook][liquibook] head to head |
+| [PERFORMANCE.md](PERFORMANCE.md) | benchmark methodology, per-message comparison, index variants, sharding, [Liquibook][liquibook] replay |
 | [DATAFLOW.md](DATAFLOW.md) | engine internals, gateway, WAL, sharding |
 | [ROADMAP.md](ROADMAP.md) | planned work |
 
 ## Features vs comparators
 
-From comparator sources and adapters cloned by meb at `424e4e5`. lcv3 column: its meb adapter only.
+`Y` built in, `P` partly built in, `A` added by the benchmark adapter, empty: not available
 
 ### Used by the benchmark
 
-| | ours | llc993 | cpp_orderbook | CppTrader | lcv3 |
-|---|---|---|---|---|---|
-| limit order | Y | Y | Y | Y | Y |
-| native IOC | Y | Y | Y | Y | Y |
-| modify (cancel + reinsert) | Y | Y | N (adapter) | Y | Y |
-| native execution reports | Y | partial | Y | partial | Y |
-| client order id map in engine | Y | Y | Y | Y | N (adapter) |
+| | ours | ajtulloch | llc993 | cpp_orderbook | CppTrader | lcv3 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| limit order | Y | Y | Y | Y | Y | Y |
+| IOC | Y | A | Y | Y | Y | Y |
+| modify (cancel + reinsert) | Y | A | P | A | Y | Y |
+| client order id map | Y | A | Y | Y | Y | A |
+| reject cancel/modify of a non resting order | Y | A | Y | Y | Y | Y |
+| trade at maker price | Y | A | Y | Y | Y | Y |
+| execution reports (ack, trade, reject) | Y | P | P | P | P | Y |
+| best bid, best ask, depth at price | Y | A | Y | P | Y | Y |
 
 ### Beyond the benchmark
 
-| | ours | llc993 | cpp_orderbook | CppTrader |
-|---|---|---|---|---|
-| market, FOK, AON | N | partial | market, FOK, AON partial | Y |
-| iceberg, stop, post-only, GTD | N | partial (not wired in) | post-only partial | iceberg, stop, trailing |
-| reduce qty keeping priority | N | Y | N | Y |
-| market data feed (L1/L2/L3) | N | N | N | Y |
-| book snapshot | N (best bid, best ask, depth at price) | Y | partial | Y |
-| multi symbol in engine | Y | Y | N | Y |
-| multi-core | Y | Y | N | N |
-| gateway, risk, WAL | gateway only | risk, journal, snapshot | N | N |
-| self trade prevention | partial (silent cancel of resting) | N | N | N |
+| | ours | ajtulloch | llc993 | cpp_orderbook | CppTrader |
+|---|:---:|:---:|:---:|:---:|:---:|
+| market, FOK, AON | | | P | P | Y |
+| iceberg, stop, post-only, GTD | | | P | P | P |
+| reduce qty keeping priority | | | Y | | Y |
+| market data feed (L1/L2/L3) | | | | | Y |
+| book snapshot | P | | Y | P | Y |
+| multi symbol | Y | | Y | | Y |
+| multi-core | Y | | Y | | |
+| gateway, risk, WAL | P | | P | | |
+| self trade prevention | P | | | | |
 
 ## Build
 
