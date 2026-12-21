@@ -1,6 +1,6 @@
 #pragma once
 
-// N independent OrderBooks, one per physical core, no lock, no shared state.
+// One worker per shard, multiple books per worker.
 // 1 producer thread per lane only: 2 on the same lane corrupts localCounter and the batch buffer.
 
 #include <algorithm>
@@ -34,6 +34,8 @@ struct Command {
 
 class Shard {
  public:
+  static constexpr uint32_t QUEUE_CAPACITY = 1u << 21;
+
   explicit Shard(int cpu) : cpu_(cpu) {}
 
   // Not safe once start() has run.
@@ -121,12 +123,8 @@ class Shard {
 
  private:
   static constexpr uint32_t kBatchSize = 256;
-  // Sized for tens of replays preloaded before start() (matching-only mode).
-  // Tens of MB per lane: shrink if memory tight or lane count grows.
-  static constexpr uint32_t kQueueCapacity = 1u << 21;
-
   struct alignas(64) Lane {
-    SpscBatchQueue<Command, kQueueCapacity> queue;
+    SpscBatchQueue<Command, QUEUE_CAPACITY> queue;
     Command batch[kBatchSize];  // producer side, single writer
     uint32_t count = 0;
     std::atomic<uint64_t> pushed{0};  // producer side, single writer
@@ -233,7 +231,7 @@ class ShardedExchange {
   }
 
   // Explicit placement instead of hash: a hash collision can overflow
-  // kQueueCapacity in matching-only mode's preload-before-drain and spin forever in flush().
+  // QUEUE_CAPACITY in matching-only mode's preload-before-drain and spin forever in flush().
   // laneId > 0 requires addLaneToShard() called that many times first.
   uint32_t registerSymbolOnShard(const Field& symbol,
                                  uint32_t shardId,
@@ -327,6 +325,11 @@ class ShardedExchange {
     uint64_t total = 0;
     for (const auto& s : shards_) total += s->executionCount();
     return total;
+  }
+  uint64_t MaxExecutions() const {
+    uint64_t count = 0;
+    for (const auto& s : shards_) count = std::max(count, s->executionCount());
+    return count;
   }
   void resetExecutionCounts() {
     for (auto& s : shards_) s->resetExecutionCount();
